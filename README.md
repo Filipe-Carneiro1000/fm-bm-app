@@ -2,7 +2,7 @@
 
 Streamlit app for group BM's Financial Modeling prospectus.
 
-- Live app: https://fm-bm-app.streamlit.app
+- Live app: https://financial-modelling-group-bm.streamlit.app
 - Run locally (Python 3.12):
 
 ```
