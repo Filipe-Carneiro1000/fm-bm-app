@@ -1,0 +1,13 @@
+# The Portfolio: 60/40 with a volatility brake
+
+Streamlit app for group BM's Financial Modeling prospectus.
+
+- Live app: https://fm-bm-app.streamlit.app
+- Run locally (Python 3.12):
+
+```
+pip install -r requirements.txt
+streamlit run app.py
+```
+
+`engine.py` is the same calculation engine as the submitted notebook. The app opens on a frozen price snapshot (`data/prices_snapshot.csv`), the same prices as the prospectus, and can switch to live Yahoo Finance prices.

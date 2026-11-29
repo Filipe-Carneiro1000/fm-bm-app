@@ -1054,7 +1054,8 @@ def figure_brake_wealth(portfolios, px, width_in=6.3):
         ax.plot(lines.index, lines[name], **style[name])
     beside = blended_transform_factory(ax.transAxes, ax.transData)
     for name, y in _spread(lines.iloc[-1].to_dict(), min_gap=0.42).items():
-        ax.text(1.015, y, f"{name}  {lines[name].iloc[-1]:.2f}", transform=beside, va="center",
+        label = "The Portfolio" if name == BRAKE else name  # the full name does not fit beside the plot
+        ax.text(1.015, y, f"{label}  {lines[name].iloc[-1]:.2f}", transform=beside, va="center",
                 fontsize=8, color=style[name]["color"])
     ax.axhline(1, color=PALETTE["grey"], linewidth=0.6)
     ax.set_ylabel("Net wealth (USD, start = 1)", fontsize=8)
