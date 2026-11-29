@@ -664,6 +664,12 @@ SPLASH = """
 
 def compare_tab(result, label, state):
     compare = state["compare"]
+    # one period for both scenarios (same keys as on Setup, so the two pages stay in step)
+    p1, p2, _ = st.columns([2, 1.2, 1.8])
+    p1.slider("Period (both scenarios)", FIRST_YEAR, LAST_YEAR, key="years",
+              help="Both scenarios start at $1 at the start of the first year and run to the end of the last.")
+    p2.selectbox("Quick period", PERIODS, key="preset", index=None, placeholder="Choose a preset",
+                 on_change=apply_preset)
     st.toggle("Add a second scenario", key="compare")
     if not compare:
         note("Switch it on to race a second set of settings against the main one, for example daily review "
@@ -706,7 +712,7 @@ def compare_tab(result, label, state):
             "Max month-end drawdown": f"{mm['max_dd']:.2%}", "Beta vs SPY": f"{mm['beta']:.2f}", "Trades": f"{trades:,}",
         }
     st.dataframe(pd.DataFrame(rows), use_container_width=True)
-    st.caption("Same period and prices for both. Volatility settings apply to the brake only.")
+    st.caption(f"Same period ({state['years'][0]}–{state['years'][1]}) and prices for both. Volatility settings apply to the brake only.")
 
 
 def reset_controls():
