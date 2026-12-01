@@ -543,6 +543,8 @@ hr {border-color: rgba(0,0,0,.06) !important; margin: 1.6rem 0 !important;}
 [class*="st-key-glass_tile_"] {position: relative; min-height: 236px; cursor: pointer; overflow: hidden;
   padding: 1.35rem 1.45rem 1.45rem 1.45rem !important; margin-bottom: .35rem;
   transition: transform 260ms cubic-bezier(.2,.8,.2,1), box-shadow 260ms cubic-bezier(.2,.8,.2,1);}
+[data-testid="stLayoutWrapper"]:has(> [class*="st-key-glass_tile_"]) {flex: 1 1 auto;}
+[data-testid="stLayoutWrapper"] > [class*="st-key-glass_tile_"] {flex: 1 1 auto;}
 [class*="st-key-glass_tile_"]:hover {transform: translateY(-3px);
   box-shadow: 0 2px 4px rgba(0,0,0,.04), 0 22px 48px rgba(0,0,0,.11);}
 [class*="st-key-glass_tile_"]:active {transform: scale(.985); transition-duration: 90ms;}
