@@ -1,4 +1,4 @@
-# The Portfolio: 60/40 with a volatility brake
+# The Portfolio: 65/35 with a volatility brake and a bond switch
 
 Streamlit app for group BM's Financial Modeling prospectus.
 

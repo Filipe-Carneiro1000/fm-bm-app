@@ -1,4 +1,4 @@
-"""60/40 Volatility Brake Lab: the prospectus backtest and Monte Carlo, interactive. Every calculation comes from engine.py."""
+"""65/35 Volatility Brake Lab: the prospectus backtest and Monte Carlo, interactive. Every calculation comes from engine.py."""
 
 import html
 import time
@@ -16,21 +16,22 @@ import engine
 SNAPSHOT = Path(__file__).resolve().parent / "data" / "prices_snapshot.csv"
 BRAKE, BAND, SAME = engine.BRAKE, engine.STRATEGY, engine.SAME_EXPOSURE
 MONTHLY, MARKET = engine.MONTHLY, engine.MARKET
-BUY_HOLD = "60/40 buy-and-hold"
+BASE_PP = round(100 * engine.CONFIG["w_spy"])
+BUY_HOLD = f"{BASE_PP}/{100 - BASE_PP} buy-and-hold"
 STRATEGIES = (BRAKE, BAND)
 REFERENCES = (MARKET, MONTHLY, SAME, BUY_HOLD)
 REVIEWS = {"Daily": "D", "Monthly": "M", "Quarterly": "Q"}
 
 
 def names(base_pp):
-    """Display names that follow the base stock weight (60/40 by default)."""
+    """Display names that follow the base stock weight (65/35 by default)."""
     split = f"{base_pp}/{100 - base_pp}"
     return {BRAKE: f"Portfolio ({split} + brake)", BAND: f"Variant A ({split}, no brake)",
             SAME: "Benchmark C: same-exposure mix (ex post)",
             MONTHLY: f"{split} monthly", MARKET: "SPY", BUY_HOLD: BUY_HOLD}
 
 
-LABEL = names(60)  # the official (prospectus) names; the Monte Carlo always uses them
+LABEL = names(BASE_PP)  # the official (prospectus) names; the Monte Carlo always uses them
 # Fixed selector labels (never built from slider values, so a widget keeps its option across reruns).
 CHOICE = {BRAKE: "Portfolio (with brake)", BAND: "Variant A (no brake)", MONTHLY: "Same base, rebalanced monthly",
           SAME: "Benchmark C: same-exposure mix (ex post)", MARKET: "SPY", BUY_HOLD: BUY_HOLD}
@@ -59,7 +60,7 @@ DEFAULTS = {
     "b2_vol_window": 21,
     "b2_threshold_pp": 5,
     "b2_review": "Monthly",
-    "b2_base_pp": 60,
+    "b2_base_pp": 60,  # scenario 2 starts at the common 60/40, to compare with our 65/35
     "b2_cost_bp": 5,
 }
 SCENARIO_B = "Scenario 2"
@@ -614,7 +615,7 @@ COVER = """
 <div class="cover">
   <div class="kicker">Nova SBE · 2270 Financial Modeling · Investor prospectus app</div>
   <div class="title">The Portfolio</div>
-  <p class="lede">A 60/40 portfolio of US stocks and Treasuries with a volatility brake: when markets turn wild,
+  <p class="lede">A 65/35 portfolio of US stocks and Treasuries with a volatility brake: when markets turn wild,
   part of the stock weight moves to T-bills, and it comes back when they calm down.</p>
   <svg viewBox="0 0 420 90" aria-hidden="true">
     <path class="line2" d="M0 70 L40 62 L80 74 L120 50 L160 58 L200 30 L240 66 L280 24 L320 40 L360 12 L420 18"/>
@@ -657,7 +658,7 @@ SPLASH = """
     </svg>
   </div>
   <div class="sk-grid"><div class='sk-glass'><div class='sk sk-line'></div><div class='sk sk-line short'></div></div><div class='sk-glass'><div class='sk sk-line'></div><div class='sk sk-line short'></div></div><div class='sk-glass'><div class='sk sk-line'></div><div class='sk sk-line short'></div></div><div class='sk-glass'><div class='sk sk-line'></div><div class='sk sk-line short'></div></div><div class='sk-glass'><div class='sk sk-line'></div><div class='sk sk-line short'></div></div><div class='sk-glass'><div class='sk sk-line'></div><div class='sk sk-line short'></div></div></div>
-  <p class="sk-msg">Rebuilding 18 years of the 60/40 volatility brake…</p>
+  <p class="sk-msg">Rebuilding 18 years of the 65/35 volatility brake…</p>
 </div>
 """
 
@@ -743,7 +744,7 @@ def controls():
                       "Orders always execute at the next session's close.")
         d1, d2, d3, d4, d5, d6 = st.columns([1, 1, 1.4, 1, 1.2, 0.6])
         d1.slider("Base stock weight (%)", 40, 80, step=5, key="base_pp",
-                  help="SPY weight when the brake is off; IEF = 100% − base; BIL holds what the brake removes.")
+                  help="SPY weight when the brake is off; IEF = 100% − base (0% while the bond switch is on); BIL holds the rest.")
         d2.slider("Trading cost per side (bp)", 0, 25, key="cost_bp",
                   help="Charged on every dollar bought and every dollar sold.")
         d3.slider("Evaluation period", FIRST_YEAR, LAST_YEAR, key="years",
@@ -858,7 +859,7 @@ def home_page(state, label, result, mc, strategy, reference):
 
     st.markdown(f"<div class='hero'><div class='hero-k'>The Portfolio</div>"
                 f"<div class='hero-t'>Calm by design.</div>"
-                f"<div class='hero-s'>A 60/40 portfolio with a volatility brake. $1 became "
+                f"<div class='hero-s'>A 65/35 portfolio with a volatility brake and a bond switch. $1 became "
                 f"<b>${final:.2f}</b> from {years[0]} to {years[1]}, and its worst fall was "
                 f"<b>{m['max_dd']:.1%}</b>.</div></div>", unsafe_allow_html=True)
 
@@ -988,7 +989,7 @@ def allocation_page(state, result, strategy):
     st.plotly_chart(allocation_chart(result, base_pp / 100), key="allocation_chart", config=PLOT_CONFIG,
                     use_container_width=True)
     on = int(result["brake_on"].iloc[:-1].sum()) if strategy == BRAKE else 0
-    note(f"Bonds (IEF) stay at {100 - base_pp}% the whole time · green: stocks the brake moved to T-bills · "
+    note(f"Bonds (IEF) are {100 - base_pp}%, or 0% while the bond switch is on · green: stocks the brake moved to T-bills · "
          "red bands: stock-market crises",
          (f"The brake was on (SPY volatility above {state['vol_target_pp']}%) at {on} review closes ({review.lower()} "
           "review). " if strategy == BRAKE else "") + "Orders are placed at a review close and executed at the next "
@@ -1052,7 +1053,7 @@ def monte_carlo_page(state, mc, strategy, reference):
                     use_container_width=True)
     mc_table = mc["table"].rename(index=LABEL)
     mc_table.columns = ["Median final", "5th percentile", "95th percentile", "P(final < start)",
-                        "P(drawdown > 20%)", "P(beat 60/40 monthly)"]
+                        "P(drawdown > 20%)", f"P(beat {LABEL[MONTHLY]})"]
     st.dataframe(mc_table.style.format({c: "${:,.0f}" for c in mc_table.columns[:3]} |
                                        {c: "{:.1%}" for c in mc_table.columns[3:]}),
                  use_container_width=True)
@@ -1069,12 +1070,13 @@ def method_page(state, px, source):
   Price fingerprint (SHA-256): `{meta['price_panel_sha256']}`. The prospectus notebook prints the same fingerprint.
 - **The Portfolio (volatility brake)**: at each review close ({review.lower()}; the prospectus uses monthly), SPY volatility =
   sd of the last {state['vol_window']} daily returns up to that close × √252. SPY target = {base_pp}% ×
-  min(1, {state['vol_target_pp']}% / volatility); IEF {100 - base_pp}%; BIL the rest. Trade at
-  the **next session's close** if the SPY weight is ≥ {state['threshold_pp']} pp from target or the target moved
-  ≥ {state['threshold_pp']} pp (no look-ahead).
+  min(1, {state['vol_target_pp']}% / volatility); IEF {100 - base_pp}%, or 0% while the **correlation switch** is on
+  (SPY and IEF daily returns positively correlated over the last three calendar months, so bonds stopped hedging);
+  BIL the rest. Trade at the **next session's close** if the SPY or IEF weight is ≥ {state['threshold_pp']} pp from
+  target, the SPY target moved ≥ {state['threshold_pp']} pp, or the switch flipped (no look-ahead).
 - **Variant A (plain band, no brake)**: back to {base_pp}/{100 - base_pp} when the SPY weight is ≥ {state['threshold_pp']} pp from
   {base_pp}% at a review close.
-- **Buy-and-hold**: 60/40 bought at the start and never rebalanced (benchmark choice).
+- **Buy-and-hold**: {BUY_HOLD.split()[0]} bought at the start and never rebalanced (benchmark choice).
 - **Benchmark C (same-exposure mix)**: the brake's average month-end weights at these settings, reset monthly. It is chosen after the fact, so it
   is a yardstick for the brake's timing, not an investable rule.
 - **Costs**: charged on every dollar bought and sold and paid out of the portfolio (self-financing).
@@ -1100,7 +1102,7 @@ def download_button(state, result, source, strategy, reference):
 
 
 def main():
-    st.set_page_config(page_title="60/40 Volatility Brake Lab", page_icon="📈", layout="wide")
+    st.set_page_config(page_title="65/35 Volatility Brake Lab", page_icon="📈", layout="wide")
     st.markdown(CSS, unsafe_allow_html=True)
     state = st.session_state
     for key, value in DEFAULTS.items():
@@ -1148,7 +1150,7 @@ def main():
 
     page = state["nav"] or "Home"
     if page != "Home":  # the home hero carries the name
-        st.markdown("<div class='brand'>The Portfolio<span>60/40 with a volatility brake · Nova SBE 2270</span></div>",
+        st.markdown("<div class='brand'>The Portfolio<span>65/35 with a volatility brake and a bond switch · Nova SBE 2270</span></div>",
                     unsafe_allow_html=True)
     if page != "Home":  # sections are reached from the home cards; inside a section, one way back
         st.button("← Back to menu", key="to_home", on_click=go_to, args=("Home",))

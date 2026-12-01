@@ -22,8 +22,8 @@ from pandas.tseries.holiday import (
 
 CONFIG = {
     "start": "2007-08-31", "end": "2026-01-01", "tickers": ("SPY", "IEF"),
-    "rule": "brake", "vol_target": .15, "vol_window": 21,
-    "rf": "BIL", "w_spy": 0.60, "band": 0.05, "cost": 0.0005, "review": "M",
+    "rule": "brake", "vol_target": .15, "vol_window": 21, "corr_months": 3, "corr_limit": 0.0,
+    "rf": "BIL", "w_spy": 0.65, "band": 0.05, "cost": 0.0005, "review": "M",
     "start_eval": "2008-01", "end_eval": "2025-12",
     "order_example_notional_usd": 100_000, "drawdown_example_notional_usd": 500_000,
     "example_spy_weight": 0.66, "example_hold_spy_weight": 0.64,
@@ -34,13 +34,13 @@ ORDER_COLUMNS = (
     "signal_date", "exec_date", "w_spy_signal", "w_spy_before_exec",
     "V_before", "V_after", "traded_SPY", "traded_IEF", "turnover", "cost",
 )
-STRATEGY = "Variant A: no brake (60/40 band)"
-MONTHLY = "60/40 monthly"
+STRATEGY = "Variant A: no brake (65/35 band)"
+MONTHLY = "65/35 monthly"
 MARKET = "SPY"
-BRAKE = "The Portfolio: 60/40 with a volatility brake"
+BRAKE = "The Portfolio: 65/35 with a volatility brake"
 SAME_EXPOSURE = "Benchmark C: same-exposure mix (ex post, not an investable rule)"
 BRAKE_STRATEGIES = (BRAKE, STRATEGY, SAME_EXPOSURE, MONTHLY, MARKET)
-INITIAL = (.60, .40, 0.)
+INITIAL = (CONFIG["w_spy"], 1 - CONFIG["w_spy"], 0.)
 BLOCK_MONTHS = 12
 WARMUP_MONTHS = 12
 OPENING_WEALTH = 100_000.
@@ -170,7 +170,7 @@ def _reset(holdings, target, cost):
 def simulate(px, rule="band", band=CONFIG["band"], cost=CONFIG["cost"],
              review=CONFIG["review"], start_eval=CONFIG["start_eval"], end_eval=CONFIG["end_eval"],
              w_spy=CONFIG["w_spy"], *, vol_target=CONFIG["vol_target"], vol_window=CONFIG["vol_window"]):
-    """Run on daily closes from a target-weight base (60/40 by default). Evaluation endpoints are inclusive months.
+    """Run on daily closes from a target-weight base (65/35 by default). Evaluation endpoints are inclusive months.
 
     review: "M" checks the band at each month-end close, "Q" at quarter-end closes, "D" at every close.
     Whatever the frequency, an order placed at a close executes at the next session's close.
@@ -309,8 +309,8 @@ def performance_table(px):
         for name, values in by_market.items()
     })
     implementation = metrics(returns[STRATEGY], returns[MONTHLY], cash)
-    table.loc["Annualised IR vs 60/40 monthly"] = [implementation["ir"], np.nan, np.nan]
-    table.loc["Annualised tracking error vs 60/40 monthly"] = [
+    table.loc["Annualised IR vs 65/35 monthly"] = [implementation["ir"], np.nan, np.nan]
+    table.loc["Annualised tracking error vs 65/35 monthly"] = [
         implementation["tracking_error"], np.nan, np.nan,
     ]
     return table
@@ -521,7 +521,8 @@ def run_self_checks(px):
     pd.testing.assert_frame_equal(zero_band["orders"], calendar["orders"])
     pd.testing.assert_series_equal(zero_band["daily_wealth"], calendar["daily_wealth"])
 
-    for boundary, expected in ((0.65, 1), (0.6499, 0), (0.55, 1)):
+    w, b = CONFIG["w_spy"], CONFIG["band"]
+    for boundary, expected in ((w + b, 1), (w + b - 0.0001, 0), (w - b, 1)):
         ratio = boundary / (1 - boundary) * ((1 - CONFIG["w_spy"]) / CONFIG["w_spy"])
         mini = pd.DataFrame(
             {"SPY": [1, ratio, 1.10], "IEF": 1.0},
@@ -552,7 +553,7 @@ def run_self_checks(px):
 # ---------- Reporting: display rules and charts shared by the notebook and the Word builder ----------
 PALETTE = {
     "navy": "#12326E",      # Nova Deep Cobalt: strategy and headings
-    "teal": "#0E7C86",      # single accent: monthly 60/40 and markers
+    "teal": "#0E7C86",      # single accent: monthly 65/35 and markers
     "grey": "#8A8F98",      # market reference
     "charcoal": "#2E3440",  # text and target line
     "grid": "#E3E6EA",
@@ -570,10 +571,10 @@ METRIC_FORMATS = {
     "Annualised Sharpe": ("ratio", 2), "Maximum month-end drawdown": ("percent", 2),
     "CAGR": ("percent", 2), "Annualised alpha vs SPY": ("percent", 2),
     "Beta vs SPY": ("ratio", 2), "Annualised IR vs SPY": ("ratio", 2),
-    "Annualised IR vs 60/40 monthly": ("ratio", 2),
-    "Annualised tracking error vs 60/40 monthly": ("percent", 2),
+    "Annualised IR vs 65/35 monthly": ("ratio", 2),
+    "Annualised tracking error vs 65/35 monthly": ("percent", 2),
 }
-IMPLEMENTATION_ROWS = ("Annualised IR vs 60/40 monthly", "Annualised tracking error vs 60/40 monthly")
+IMPLEMENTATION_ROWS = ("Annualised IR vs 65/35 monthly", "Annualised tracking error vs 65/35 monthly")
 
 
 def format_metric(label, value):
@@ -584,7 +585,7 @@ def format_metric(label, value):
 
 
 def format_performance_table(table):
-    """Display copy of performance_table(); rows relative to 60/40 monthly are reported for the strategy only."""
+    """Display copy of performance_table(); rows relative to 65/35 monthly are reported for the strategy only."""
     shown = pd.DataFrame({name: [format_metric(label, table.loc[label, name]) for label in table.index]
                           for name in table.columns}, index=table.index)
     shown.loc[list(IMPLEMENTATION_ROWS), [MONTHLY, MARKET]] = "—"
@@ -723,17 +724,33 @@ def _brake_equity(volatility, vol_target, base=INITIAL[0]):
         return base * np.minimum(1., vol_target / volatility)
 
 
+def correlation_switch(px, dates, months=CONFIG["corr_months"], limit=CONFIG["corr_limit"]):
+    """True when SPY and IEF daily returns moved together (correlation > limit) over the current calendar
+    month to date and the previous months-1 months, up to each review close. Then bonds stop hedging
+    stocks, so the bond weight is held in T-bills instead."""
+    returns = px[["SPY", "IEF"]].pct_change()
+    periods = returns.index.to_period("M")
+    out = {}
+    for date in dates:
+        first = date.to_period("M") - (months - 1)
+        window = returns.loc[(periods >= first) & (returns.index <= date)].dropna()
+        out[date] = window["SPY"].corr(window["IEF"]) > limit
+    return pd.Series(out, dtype=bool)
+
+
 def _outside_band(weight, target, band):
     return abs(weight - target) >= band - TOL
 
 
 def simulate_brake(px, *, vol_target=CONFIG["vol_target"], vol_window=CONFIG["vol_window"],
                    band=CONFIG["band"], cost=CONFIG["cost"], start_eval=CONFIG["start_eval"],
-                   end_eval=CONFIG["end_eval"], review=CONFIG["review"], base_weight=CONFIG["w_spy"]):
+                   end_eval=CONFIG["end_eval"], review=CONFIG["review"], base_weight=CONFIG["w_spy"],
+                   corr_switch=True):
     """Signal at each review close (M month-ends, Q quarter-ends, D every session); execute at the next close.
 
     SPY target = base_weight × min(1, vol_target / volatility of the last vol_window sessions up to the
-    review close); IEF = 1 − base_weight; BIL the rest. "Target moved" compares with the previous review.
+    review close); IEF = 1 − base_weight, or 0 when the correlation switch is on; BIL the rest.
+    "Target moved" compares with the previous review; a switch flip also forces a trade.
     """
     if (vol_window not in (21, 63) or not 0 < vol_target or not np.isfinite(vol_target)
             or not 0 <= band <= 1 or not 0 <= cost < 1 or review not in {"D", "M", "Q"}
@@ -751,9 +768,14 @@ def simulate_brake(px, *, vol_target=CONFIG["vol_target"], vol_window=CONFIG["vo
     # Quarterly review may lack the prior quarter's target in the warm-up; that comparison is then skipped.
     if equity.loc[dates].isna().any() or (review != "Q" and pd.isna(equity.shift().loc[closes[0]])):
         raise ValueError("Insufficient warm-up for the opening or prior review brake target")
-    signals = pd.DataFrame({"SPY": equity, "IEF": 1 - base_weight, "BIL": base_weight - equity,
-                            "active": volatility.gt(vol_target),
-                            "forced": _outside_band(equity, equity.shift(), band)}).loc[dates].copy()
+    switch = (correlation_switch(px, reviews[reviews >= closes[0] - pd.offsets.MonthEnd(3)])
+              if corr_switch else pd.Series(False, index=reviews))
+    switch = switch.reindex(reviews, fill_value=False)
+    bonds = (1 - base_weight) * ~switch
+    signals = pd.DataFrame({"SPY": equity, "IEF": bonds, "BIL": 1 - equity - bonds,
+                            "active": volatility.gt(vol_target), "switch": switch,
+                            "forced": _outside_band(equity, equity.shift(), band)
+                            | (switch != switch.shift(fill_value=switch.iloc[0]))}).loc[dates].copy()
     return _simulate_brake_or_mix(prices, closes, signals, (base_weight, 1 - base_weight, 0.), cost, band)
 
 
@@ -765,7 +787,7 @@ def same_exposure_weights(brake):
 
 def simulate_same_exposure(px, weights, cost=CONFIG["cost"],
                            start_eval=CONFIG["start_eval"], end_eval=CONFIG["end_eval"]):
-    """Rebalance the ex-post benchmark on the same calendar as 60/40 monthly."""
+    """Rebalance the ex-post benchmark on the same calendar as 65/35 monthly."""
     weights = np.asarray(weights, dtype=float)
     if (weights.shape != (len(PRICE_TICKERS),) or not np.isfinite(weights).all()
             or (weights < 0).any() or not np.isclose(weights.sum(), 1., atol=TOL, rtol=0)
@@ -803,7 +825,9 @@ def _simulate_brake_or_mix(prices, closes, signals, initial, cost, band):
         if date in signals.index:
             signal = signals.loc[date]
             weight = holdings[0] / holdings.sum()
-            trade = signal["forced"] or (band is not None and _outside_band(weight, signal["SPY"], band))
+            bond_weight = holdings[1] / holdings.sum()
+            trade = signal["forced"] or (band is not None and (_outside_band(weight, signal["SPY"], band)
+                                                               or _outside_band(bond_weight, signal["IEF"], band)))
             decisions.append(trade)
             if trade:
                 pending = (date, weight, signal.loc[list(PRICE_TICKERS)].to_numpy(dtype=float))
@@ -921,6 +945,22 @@ def _volatility_lookup(groups):
     return result
 
 
+def _correlation_switch_paths(groups, sampled, months=CONFIG["corr_months"], limit=CONFIG["corr_limit"]):
+    """Switch state at each sampled month-end: correlation of SPY and IEF daily returns over that month and
+    the previous months-1 sampled months (the same calendar-month window as the backtest)."""
+    moments = np.array([[len(m), m[:, 0].sum(), m[:, 1].sum(), (m[:, 0] ** 2).sum(), (m[:, 1] ** 2).sum(),
+                         (m[:, 0] * m[:, 1]).sum()] for m in groups])
+    per_month = moments[sampled]  # paths × months × 6
+    window = np.cumsum(per_month, axis=1)
+    window[:, months:] -= window[:, :-months].copy()
+    n, sx, sy, sxx, syy, sxy = np.moveaxis(window, -1, 0)
+    with np.errstate(invalid="ignore", divide="ignore"):
+        corr = (sxy - sx * sy / n) / np.sqrt((sxx - sx * sx / n) * (syy - sy * sy / n))
+    switch = corr > limit
+    switch[:, :months - 1] = False  # incomplete windows are never used: signals start after the warm-up
+    return switch
+
+
 def _batch_reset(holdings, target, cost):
     """Solve the engine's self-financing equation for many paths at once.
 
@@ -966,6 +1006,7 @@ def monte_carlo(px, *, paths=10_000, seed=MC_SEED, horizon_months=120, exposure_
     volatility = _volatility_lookup(groups)
     equity = _brake_equity(volatility[sampled[:, :-1], sampled[:, 1:]], CONFIG["vol_target"])
     equity = np.pad(equity, ((0, 0), (1, 0)), constant_values=np.nan)
+    switch = _correlation_switch_paths(groups, sampled)
     if exposure_weights is None:
         exposure_weights = same_exposure_weights(simulate_brake(px))
     targets_at_start = [INITIAL, INITIAL, exposure_weights, INITIAL]
@@ -979,14 +1020,19 @@ def monte_carlo(px, *, paths=10_000, seed=MC_SEED, horizon_months=120, exposure_
         source = sampled[:, month]
         signal_month = month - 1
         equity_target = equity[:, signal_month]
+        bond_target = np.where(switch[:, signal_month], 0., INITIAL[1])
         brake_target = fixed_target.copy()
         brake_target[:, 0] = equity_target
-        brake_target[:, 2] = INITIAL[0] - equity_target
+        brake_target[:, 1] = bond_target
+        brake_target[:, 2] = 1 - equity_target - bond_target
         equity_weight = holdings[:, :, 0] / holdings.sum(axis=2)
+        bond_weight = holdings[:, 0, 1] / holdings[:, 0].sum(axis=1)
         calendar_reset = np.full(paths, output_month > 1)
         decisions = (
             _outside_band(equity_weight[:, 0], equity_target, band)
-            | _outside_band(equity_target, equity[:, signal_month - 1], band),
+            | _outside_band(bond_weight, bond_target, band)
+            | _outside_band(equity_target, equity[:, signal_month - 1], band)
+            | (switch[:, signal_month] != switch[:, signal_month - 1]),
             _outside_band(equity_weight[:, 1], INITIAL[0], band) & calendar_reset,
             calendar_reset,
             calendar_reset,
@@ -1041,7 +1087,7 @@ def monte_carlo_figures(result):
 
 
 def figure_brake_wealth(portfolios, px, width_in=6.3):
-    """Figure 1 (brake): month-end net wealth from 1 for the Portfolio, 60/40 monthly and SPY."""
+    """Figure 1 (brake): month-end net wealth from 1 for the Portfolio, 65/35 monthly and SPY."""
     import matplotlib.pyplot as plt
     from matplotlib.dates import YearLocator, DateFormatter
     from matplotlib.transforms import blended_transform_factory
@@ -1079,7 +1125,7 @@ def figure_brake_weight(brake, width_in=6.3):
     fig, ax = plt.subplots(figsize=(width_in, 0.46 * width_in))
     ax.fill_between(target.index, target, 100 * INITIAL[0], where=signals["active"], step="post",
                     color=PALETTE["corridor"], linewidth=0, label="Brake on (SPY volatility > 15%)")
-    ax.axhline(100 * INITIAL[0], color=PALETTE["charcoal"], linewidth=0.9, label="Ceiling 60%")
+    ax.axhline(100 * INITIAL[0], color=PALETTE["charcoal"], linewidth=0.9, label=f"Ceiling {100 * INITIAL[0]:.0f}%")
     ax.step(target.index, target, where="post", color=PALETTE["teal"], linewidth=1.0, linestyle="--",
             label="Brake target")
     ax.plot(weights.index, weights, color=PALETTE["navy"], linewidth=1.3, label="Month-end weight")
@@ -1098,7 +1144,7 @@ def figure_brake_weight(brake, width_in=6.3):
 
 
 def figure_mc_fan(result, width_in=6.3):
-    """Figure 3: the Portfolio's simulated wealth fan (5–95 and 25–75 percentiles) with the medians of Benchmark C and 60/40 monthly."""
+    """Figure 3: the Portfolio's simulated wealth fan (5–95 and 25–75 percentiles) with the medians of Benchmark C and 65/35 monthly."""
     import matplotlib.pyplot as plt
     from matplotlib.ticker import StrMethodFormatter
 
@@ -1109,7 +1155,7 @@ def figure_mc_fan(result, width_in=6.3):
     ax.fill_between(years, p05, p95, color=PALETTE["navy"], alpha=.12, linewidth=0, label="Portfolio: 5th–95th percentile")
     ax.fill_between(years, p25, p75, color=PALETTE["navy"], alpha=.25, linewidth=0, label="Portfolio: 25th–75th percentile")
     ax.plot(years, p50, color=PALETTE["navy"], linewidth=2, label="Portfolio: median")
-    for name, label, style in ((SAME_EXPOSURE, "Benchmark C (ex post): median", "--"), (MONTHLY, "60/40 monthly: median", ":")):
+    for name, label, style in ((SAME_EXPOSURE, "Benchmark C (ex post): median", "--"), (MONTHLY, "65/35 monthly: median", ":")):
         median = np.median(result.wealth[:, result.strategies.index(name)], axis=0)
         ax.plot(years, median, color=PALETTE["teal"] if style == "--" else PALETTE["grey"], linestyle=style,
                 linewidth=1.5, label=label)
