@@ -858,7 +858,7 @@ def home_page(state, label, result, mc, strategy, reference):
     blue, grey = "#0071E3", "#AEAEB2"
 
     st.markdown(f"<div class='hero'><div class='hero-k'>The Portfolio</div>"
-                f"<div class='hero-t'>Calm by design.</div>"
+                f"<div class='hero-t'>Strategy overview</div>"
                 f"<div class='hero-s'>A 65/35 portfolio with a volatility brake and a bond switch. $1 became "
                 f"<b>${final:.2f}</b> from {years[0]} to {years[1]}, and its worst fall was "
                 f"<b>{m['max_dd']:.1%}</b>.</div></div>", unsafe_allow_html=True)
