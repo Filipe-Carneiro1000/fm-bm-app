@@ -1,4 +1,4 @@
-"""65/35 Volatility Brake Lab: the prospectus backtest and Monte Carlo, interactive. Every calculation comes from engine.py."""
+"""65/35 Brake and Bond Switch Lab: the prospectus backtest and Monte Carlo, interactive. Every calculation comes from engine.py."""
 
 import html
 import time
@@ -14,34 +14,29 @@ from plotly.subplots import make_subplots
 import engine
 
 SNAPSHOT = Path(__file__).resolve().parent / "data" / "prices_snapshot.csv"
-BRAKE, BAND, SAME = engine.BRAKE, engine.STRATEGY, engine.SAME_EXPOSURE
+BRAKE = engine.BRAKE
 MONTHLY, MARKET = engine.MONTHLY, engine.MARKET
 BASE_PP = round(100 * engine.CONFIG["w_spy"])
-BUY_HOLD = f"{BASE_PP}/{100 - BASE_PP} buy-and-hold"
-STRATEGIES = (BRAKE, BAND)
-REFERENCES = (MARKET, MONTHLY, SAME, BUY_HOLD)
+SHOWN = (BRAKE, MONTHLY, MARKET)  # the only three portfolios the app compares
+REFERENCES = (MARKET, MONTHLY)
 REVIEWS = {"Daily": "D", "Monthly": "M", "Quarterly": "Q"}
 
 
 def names(base_pp):
     """Display names that follow the base stock weight (65/35 by default)."""
     split = f"{base_pp}/{100 - base_pp}"
-    return {BRAKE: f"Portfolio ({split} + brake)", BAND: f"Variant A ({split}, no brake)",
-            SAME: "Benchmark C: same-exposure mix (ex post)",
-            MONTHLY: f"{split} monthly", MARKET: "SPY", BUY_HOLD: BUY_HOLD}
+    return {BRAKE: f"Portfolio ({split} + brake + switch)", MONTHLY: f"{split} without rules", MARKET: "SPY"}
 
 
 LABEL = names(BASE_PP)  # the official (prospectus) names; the Monte Carlo always uses them
 # Fixed selector labels (never built from slider values, so a widget keeps its option across reruns).
-CHOICE = {BRAKE: "Portfolio (with brake)", BAND: "Variant A (no brake)", MONTHLY: "Same base, rebalanced monthly",
-          SAME: "Benchmark C: same-exposure mix (ex post)", MARKET: "SPY", BUY_HOLD: BUY_HOLD}
+CHOICE = {BRAKE: "Portfolio (brake + bond switch)", MONTHLY: "Same mix without rules", MARKET: "SPY"}
 FIRST_YEAR, LAST_YEAR = 2008, 2025
 PERIODS = (f"{FIRST_YEAR}–{LAST_YEAR}", "2008–2016", "2017–2025")  # quick presets
 MC_PATHS = 10_000
-RESULT_VERSION = 2  # bump when run_scenario's result gains or changes fields
+RESULT_VERSION = 3  # bump when run_scenario's result gains or changes fields
 MC_SHOWN = (300, 1000, 3000)  # paths drawn in the cloud: an indicative sample, never all 10,000
 DEFAULTS = {
-    "strategy": BRAKE,
     "vol_target_pp": round(100 * engine.CONFIG["vol_target"]),
     "vol_window": engine.CONFIG["vol_window"],
     "threshold_pp": round(100 * engine.CONFIG["band"]),
@@ -55,7 +50,6 @@ DEFAULTS = {
     "mc_shown": 1000,
     "live_prices": False,
     "compare": False,
-    "b2_strategy": BRAKE,
     "b2_vol_target_pp": 10,
     "b2_vol_window": 21,
     "b2_threshold_pp": 5,
@@ -68,11 +62,10 @@ SCENARIO_B = "Scenario 2"
 # Deeper, well-separated hues on the dark theme (blue / teal / amber / grey / red / purple / orange).
 # Light theme: one accent (Apple blue, the Portfolio) and greys of clearly different lightness for everything
 # else; line charts also tell them apart by dash pattern.
-COLORS = {BRAKE: "#0071E3", BAND: "#1D1D1F", SAME: "#8E8E93", MONTHLY: "#3A3A3C", MARKET: "#AEAEB2",
-          BUY_HOLD: "#636366", SCENARIO_B: "#1D1D1F"}
+COLORS = {BRAKE: "#0071E3", MONTHLY: "#3A3A3C", MARKET: "#AEAEB2",
+          SCENARIO_B: "#1D1D1F"}
 ACCENT = "0,113,227"
-DASHES = {BRAKE: "solid", BAND: "solid", SAME: "dashdot", MONTHLY: "dash", MARKET: "dot", BUY_HOLD: "longdashdot",
-          SCENARIO_B: "solid"}
+DASHES = {BRAKE: "solid", MONTHLY: "dash", MARKET: "dot", SCENARIO_B: "solid"}
 GRID, TEXT, MUTED = "rgba(0,0,0,0.06)", "#1D1D1F", "#86868B"
 PLOT_CONFIG = {"scrollZoom": False, "displaylogo": False, "doubleClick": "reset",
                "modeBarButtonsToRemove": ["lasso2d", "select2d", "autoScale2d", "toImage"]}
@@ -88,37 +81,28 @@ def period_bounds(period):
     return str(start), str(end)
 
 
-def run_strategy(px, strategy, vol_target_pp, vol_window, threshold_pp, review, base_pp, cost_bp):
-    """One full-history engine run of the Portfolio (brake) or Variant A (plain band)."""
-    kwargs = {"band": threshold_pp / 100, "cost": cost_bp / 10_000, "review": REVIEWS.get(review, review)}
-    if strategy == BRAKE:
-        return engine.simulate_brake(px, vol_target=vol_target_pp / 100, vol_window=vol_window,
-                                     base_weight=base_pp / 100, **kwargs)
-    return engine.simulate(px, w_spy=base_pp / 100, **kwargs)
+def run_strategy(px, vol_target_pp, vol_window, threshold_pp, review, base_pp, cost_bp):
+    """One full-history engine run of the Portfolio (volatility brake and bond switch)."""
+    return engine.simulate_brake(px, vol_target=vol_target_pp / 100, vol_window=vol_window, base_weight=base_pp / 100,
+                                 band=threshold_pp / 100, cost=cost_bp / 10_000, review=REVIEWS.get(review, review))
 
 
-def run_scenario(px, strategy=BRAKE, vol_target_pp=DEFAULTS["vol_target_pp"], vol_window=DEFAULTS["vol_window"],
+def run_scenario(px, vol_target_pp=DEFAULTS["vol_target_pp"], vol_window=DEFAULTS["vol_window"],
                  threshold_pp=DEFAULTS["threshold_pp"], cost_bp=DEFAULTS["cost_bp"],
                  period=PERIODS[0], reference=MARKET, review=DEFAULTS["review"], base_pp=DEFAULTS["base_pp"],
                  scenario_b=None):
     """Compute full histories first, then report the selected window (positions are inherited).
 
-    Benchmark C always uses the brake's average month-end weights at the chosen brake settings.
-    scenario_b: (strategy, vol_target_pp, vol_window, threshold_pp, review, base_pp, cost_bp) or None.
+    scenario_b: (vol_target_pp, vol_window, threshold_pp, review, base_pp, cost_bp) or None.
     """
     cost, w = cost_bp / 10_000, base_pp / 100
-    brake = run_strategy(px, BRAKE, vol_target_pp, vol_window, threshold_pp, review, base_pp, cost_bp)
-    main = brake if strategy == BRAKE else run_strategy(px, BAND, vol_target_pp, vol_window, threshold_pp,
-                                                         review, base_pp, cost_bp)
-    d_weights = engine.same_exposure_weights(brake)
+    strategy = BRAKE
+    main = run_strategy(px, vol_target_pp, vol_window, threshold_pp, review, base_pp, cost_bp)
     histories = {
         strategy: main["monthly_returns"],
         MONTHLY: engine.simulate(px, rule="calendar", cost=cost, w_spy=w)["monthly_returns"],
-        SAME: engine.simulate_same_exposure(px, d_weights, cost=cost)["monthly_returns"],
         MARKET: engine.spy_returns(px),
     }
-    if reference == BUY_HOLD:
-        histories[BUY_HOLD] = engine.simulate(px, rule="buyhold")["monthly_returns"]
     second = None
     if scenario_b is not None:
         second = run_strategy(px, *scenario_b)
@@ -135,7 +119,7 @@ def run_scenario(px, strategy=BRAKE, vol_target_pp=DEFAULTS["vol_target_pp"], vo
     daily_wealth = main["daily_wealth"].loc[base:last] / scale
     event_cost = orders.set_index("exec_date")["cost"] / scale
     weights = main["daily_weights"].loc[base:last, "SPY"]
-    signals = main.get("signals")
+    signals = main["signals"]
     cash = engine.rf_returns(px).loc[returns.index]
     stats = engine._trading_stats(main, start, end)
     return {
@@ -151,9 +135,9 @@ def run_scenario(px, strategy=BRAKE, vol_target_pp=DEFAULTS["vol_target_pp"], vo
         "order_scale": scale,
         "weights": weights,
         "allocation": main["daily_weights"].loc[base:last].resample("ME").last(),
-        "target": None if signals is None else signals["SPY"].loc[base:last],
-        "brake_on": None if signals is None else signals["active"].loc[base:last],
-        "d_weights": d_weights,
+        "target": signals["SPY"].loc[base:last],
+        "brake_on": signals["active"].loc[base:last],
+        "switch_on": signals["switch"].loc[base:last],
         "base_weight": w,
         "second_trades": None if second is None else engine._trading_stats(second, start, end)["effective_trades"],
         "metrics": engine.metrics(returns[strategy], returns[reference], cash),
@@ -184,9 +168,9 @@ def mc_summary(px, years, paths=MC_PATHS):
         "table": result.table(),
         "bands": np.quantile(result.wealth, [.05, .25, .5, .75, .95], axis=0),  # quantile, strategy, month
         "final": result.wealth[:, :, -1],
-        # only the two strategies the cloud can show, to keep the cached result small
+        # only the Portfolio, the one the cloud draws, to keep the cached result small
         "sample": {name: result.wealth[:MC_SHOWN[-1], result.strategies.index(name)].astype(np.float32)
-                   for name in STRATEGIES if name in result.strategies},
+                   for name in (BRAKE,)},
         "strategies": result.strategies,
     }
 
@@ -313,7 +297,6 @@ def wealth_chart(wealth, strategy, reference, log=False, label=LABEL):
     fig = make_subplots(rows=2, cols=1, shared_xaxes=True, row_heights=[0.74, 0.26], vertical_spacing=0.05)
     for col in wealth:
         fig.add_scatter(x=wealth.index, y=wealth[col], name=label[col], mode="lines", row=1, col=1,
-                        visible=True if col in (strategy, reference) else "legendonly",
                         line={"color": COLORS[col], "dash": DASHES[col], "width": 3 if col == strategy else 2},
                         hovertemplate="$%{y:.3f}")
     gap = wealth[strategy] - wealth[reference]
@@ -336,14 +319,13 @@ def drawdown_chart(wealth, strategy, reference, label=LABEL):
     fig = go.Figure()
     for col in dd:
         fig.add_scatter(x=dd.index, y=dd[col], name=label[col], mode="lines",
-                        visible=True if col in (strategy, reference) else "legendonly",
                         line={"color": COLORS[col], "dash": DASHES[col], "width": 2.6 if col == strategy else 1.8},
                         hovertemplate="%{y:.1%}")
     return styled(fig, (dd.index[0], dd.index[-1]), (dd.min().min(), 0), "Fall from previous peak", percent=True)
 
 
 def allocation_chart(result, base):
-    """The stock weight at each month-end, and the part the brake moved into T-bills (bonds stay fixed)."""
+    """The stock weight at each month-end, and the part the brake moved into T-bills; amber: bond switch on."""
     alloc = result["allocation"]
     spy = alloc["SPY"]
     fig = go.Figure()
@@ -367,6 +349,11 @@ def allocation_chart(result, base):
             fig.add_vrect(x0=a, x1=b, fillcolor="rgba(255,107,94,0.07)", line_width=0, layer="below",
                           annotation_text=name, annotation_position="bottom left",
                           annotation_font={"size": 11, "color": MUTED})
+    held = result["switch_on"].groupby(result["switch_on"].index.to_period("M")).last()
+    for month in held.index[held.to_numpy()]:  # the signal at a month-end is held during the next month
+        x0 = month.end_time.normalize()
+        fig.add_shape(type="rect", xref="x", yref="paper", x0=x0, x1=min((month + 1).end_time.normalize(), hi),
+                      y0=0.965, y1=1, fillcolor="#FF9F0A", opacity=0.9, line_width=0)
     styled(fig, (lo, hi), (0, max(base, float(spy.max())) + 0.08), "Stocks in the portfolio", height=440,
            percent=True)
     fig.update_layout(hovermode="x unified")
@@ -377,9 +364,8 @@ def annual_chart(returns, reference, label=LABEL):
     yearly = annual_returns(returns)
     fig = go.Figure()
     for col in yearly:
-        main = col in (BRAKE, BAND) and col == yearly.columns[0]  # the selected strategy is the first column
+        main = col == BRAKE  # the selected strategy is the first column
         fig.add_bar(x=yearly.index.astype(str), y=yearly[col], name=label[col], marker_color=COLORS[col],
-                    visible=True if main or col == reference else "legendonly",
                     marker_line={"color": "#004A99" if main else "rgba(0,0,0,0)", "width": 1.2 if main else 0},
                     hovertemplate="%{y:.1%}")
     fig.update_layout(barmode="group", bargap=0.25)
@@ -617,8 +603,8 @@ COVER = """
 <div class="cover">
   <div class="kicker">Nova SBE · 2270 Financial Modeling · Investor prospectus app</div>
   <div class="title">The Portfolio</div>
-  <p class="lede">A 65/35 portfolio of US stocks and Treasuries with a volatility brake: when markets turn wild,
-  part of the stock weight moves to T-bills, and it comes back when they calm down.</p>
+  <p class="lede">A 65/35 portfolio of US stocks and Treasuries with two safety rules: when markets turn wild, a volatility brake means
+  part of the stock weight moves to T-bills, and when bonds stop protecting, a bond switch moves them there too.</p>
   <svg viewBox="0 0 420 90" aria-hidden="true">
     <path class="line2" d="M0 70 L40 62 L80 74 L120 50 L160 58 L200 30 L240 66 L280 24 L320 40 L360 12 L420 18"/>
     <path class="line" d="M0 72 L40 66 L80 68 L120 56 L160 58 L200 44 L240 52 L280 36 L320 38 L360 26 L420 22"/>
@@ -660,7 +646,7 @@ SPLASH = """
     </svg>
   </div>
   <div class="sk-grid"><div class='sk-glass'><div class='sk sk-line'></div><div class='sk sk-line short'></div></div><div class='sk-glass'><div class='sk sk-line'></div><div class='sk sk-line short'></div></div><div class='sk-glass'><div class='sk sk-line'></div><div class='sk sk-line short'></div></div><div class='sk-glass'><div class='sk sk-line'></div><div class='sk sk-line short'></div></div><div class='sk-glass'><div class='sk sk-line'></div><div class='sk sk-line short'></div></div><div class='sk-glass'><div class='sk sk-line'></div><div class='sk sk-line short'></div></div></div>
-  <p class="sk-msg">Rebuilding 18 years of the 65/35 volatility brake…</p>
+  <p class="sk-msg">Rebuilding 18 years of the 65/35 portfolio with its brake and bond switch…</p>
 </div>
 """
 
@@ -678,19 +664,19 @@ def compare_tab(result, label, state):
         note("Switch it on to race a second set of settings against the main one, for example daily review "
              "and a 70% base.")
         return
-    b = st.columns([1.4, 1, 0.9, 1, 1.3, 1, 1])
-    b[0].radio("Scenario 2 strategy", STRATEGIES, key="b2_strategy", horizontal=True, format_func=CHOICE.get)
-    b[1].slider("Volatility target (%)", 10, 20, key="b2_vol_target_pp")
-    b[2].radio("Window (days)", (21, 63), key="b2_vol_window", horizontal=True)
-    b[3].slider("Trade threshold (pp)", 0, 10, key="b2_threshold_pp")
-    b[4].radio("Review", tuple(REVIEWS), key="b2_review", horizontal=True)
-    b[5].slider("Base stock weight (%)", 40, 80, step=5, key="b2_base_pp")
-    b[6].slider("Cost per side (bp)", 0, 25, key="b2_cost_bp")
+    st.caption("Settings of scenario 2 (same rules: volatility brake and bond switch)")
+    b = st.columns([1, 0.9, 1, 1.3, 1, 1])
+    b[0].slider("Volatility target (%)", 10, 20, key="b2_vol_target_pp")
+    b[1].radio("Window (days)", (21, 63), key="b2_vol_window", horizontal=True)
+    b[2].slider("Trade threshold (pp)", 0, 10, key="b2_threshold_pp")
+    b[3].radio("Review", tuple(REVIEWS), key="b2_review", horizontal=True)
+    b[4].slider("Base stock weight (%)", 40, 80, step=5, key="b2_base_pp")
+    b[5].slider("Cost per side (bp)", 0, 25, key="b2_cost_bp")
     if SCENARIO_B not in result["wealth"]:
         return
     strategy = result["strategy"]
     both = result["wealth"][[strategy, SCENARIO_B]]
-    names_ab = {strategy: f"Main: {label[strategy]}", SCENARIO_B: f"Scenario 2: {names(state['b2_base_pp'])[state['b2_strategy']]}"}
+    names_ab = {strategy: f"Main: {label[strategy]}", SCENARIO_B: f"Scenario 2: {names(state['b2_base_pp'])[BRAKE]}"}
     fig = go.Figure()
     for col in both:
         fig.add_scatter(x=both.index, y=both[col], name=names_ab[col], mode="lines",
@@ -715,7 +701,7 @@ def compare_tab(result, label, state):
             "Max month-end drawdown": f"{mm['max_dd']:.2%}", "Beta vs SPY": f"{mm['beta']:.2f}", "Trades": f"{trades:,}",
         }
     st.dataframe(pd.DataFrame(rows), use_container_width=True)
-    st.caption(f"Same period ({state['years'][0]}–{state['years'][1]}) and prices for both. Volatility settings apply to the brake only.")
+    st.caption(f"Same period ({state['years'][0]}–{state['years'][1]}) and prices for both. The bond switch works the same way in both.")
 
 
 def reset_controls():
@@ -728,21 +714,18 @@ def apply_preset():
 
 
 def controls():
-    is_brake = st.session_state["strategy"] == BRAKE
     label = names(st.session_state["base_pp"])
     with st.container(border=True, key="glass_setup"):
         st.markdown("**Scenario** · change any assumption and every chart and table updates")
-        c1, c2, c3, c4, c5 = st.columns([1.4, 1, 0.9, 1, 1.3])
-        c1.radio("Strategy", STRATEGIES, key="strategy", horizontal=True, format_func=CHOICE.get,
-                 help="The Portfolio is the prospectus strategy. Variant A is the plain band without the brake, for comparison.")
-        c2.slider("Volatility target (%)", 10, 20, key="vol_target_pp", disabled=not is_brake,
+        c2, c3, c4, c5 = st.columns([1, 0.9, 1, 1.3])
+        c2.slider("Volatility target (%)", 10, 20, key="vol_target_pp",
                   help="SPY weight = base × min(1, target / SPY volatility). The prospectus uses 15%.")
-        c3.radio("Volatility window (days)", (21, 63), key="vol_window", horizontal=True, disabled=not is_brake,
+        c3.radio("Volatility window (days)", (21, 63), key="vol_window", horizontal=True,
                  help="Trading days of SPY returns, up to the review close, used to measure volatility.")
         c4.slider("Trade threshold (pp)", 0, 10, key="threshold_pp",
-                  help="Trade when the SPY weight is this far from target (Portfolio: or the target moved this much).")
+                  help="Trade when the SPY weight is this far from target or the target moved this much. A bond-switch change always trades.")
         c5.radio("Review frequency", tuple(REVIEWS), key="review", horizontal=True,
-                 help="How often volatility is measured and the threshold checked (at that close). "
+                 help="How often the brake and the bond switch are checked (at that close). "
                       "Orders always execute at the next session's close.")
         d1, d2, d3, d4, d5, d6 = st.columns([1, 1, 1.4, 1, 1.2, 0.6])
         d1.slider("Base stock weight (%)", 40, 80, step=5, key="base_pp",
@@ -786,9 +769,8 @@ def cover():
 
 def settings_line(state, label):
     years = tuple(state["years"])
-    brake = (f" · volatility target {state['vol_target_pp']}% · {state['vol_window']}-day window"
-             if state["strategy"] == BRAKE else "")
-    return (f"<strong>{label[state['strategy']]}</strong>{brake} · threshold {state['threshold_pp']} pp · "
+    return (f"<strong>{label[BRAKE]}</strong> · volatility target {state['vol_target_pp']}% · "
+            f"{state['vol_window']}-day window · threshold {state['threshold_pp']} pp · "
             f"{state['review'].lower()} review · {state['cost_bp']} bp per side · {years[0]}–{years[1]} · "
             f"benchmark {CHOICE[state['reference']]}")
 
@@ -879,7 +861,7 @@ def home_page(state, label, result, mc, strategy, reference):
          "never fall more than 20%",
          spark(list(cloud), [(blue, 1, "", 0.22)] * len(cloud)))
     tile(r2[1], "Allocation", "Stock weight", f"{result['trade_count']:,} trades",
-         f"the brake cut stocks when markets got wild" if strategy == BRAKE else "back to target when it drifts",
+         "the brake and the bond switch moved money to safety",
          spark([weights.to_numpy()], [(blue, 1.8, "", 1)], fill=True))
     tile(r2[2], "Annual returns", "Calendar years", f"{beat} of {len(yearly)}",
          f"years ahead of {label[reference]}", bars(yearly[strategy].to_numpy()))
@@ -897,7 +879,7 @@ def home_page(state, label, result, mc, strategy, reference):
          "the big stock-market falls since 2008 · blue: Portfolio · red: SPY",
          f"<div class='crashes'>{pairs}</div>", wide=True, name="Crashes")
     chips = "".join(f"<span class='chip'>{c}</span>" for c in (
-        CHOICE[strategy], f"{state['vol_target_pp']}% target", f"{state['vol_window']}-day window",
+        CHOICE[BRAKE], f"{state['vol_target_pp']}% target", f"{state['vol_window']}-day window",
         f"{state['threshold_pp']} pp", f"{state['review'].lower()}", f"base {state['base_pp']}%",
         f"{state['cost_bp']} bp", f"{years[0]}–{years[1]}", f"vs {CHOICE[reference]}"))
     tile(r3[1], "Setup", "Your settings", "Adjust", "every page follows these", f"<div class='chips'>{chips}</div>")
@@ -925,8 +907,8 @@ def growth_page(state, result, wealth, strategy, reference, label):
     st.plotly_chart(wealth_chart(wealth, strategy, reference, state["log_scale"], label), key="wealth_chart",
                     config=PLOT_CONFIG, use_container_width=True)
     note(f"Growth of $1 · lower panel: {label[strategy]} minus {label[reference]} · click a name to show or hide it",
-         "Each line starts at $1 on the last close before the chosen period. Benchmark C uses the brake's average "
-         "weights at these settings, so it is an ex-post benchmark. Drag to zoom, double-click to reset.")
+         "Each line starts at $1 on the last close before the chosen period. "
+         "Drag to zoom, double-click to reset.")
 
 
 CRASHES = (  # (name, month-end before the fall, month-end at the low): the big US stock falls in the sample
@@ -982,20 +964,16 @@ def allocation_page(state, result, strategy):
     review, base_pp = state["review"], state["base_pp"]
     spy = result["allocation"]["SPY"]
     low = spy.idxmin()
-    if strategy == BRAKE:
-        st.markdown(f"<div class='section-title'>In crises the money moved to T-bills: stocks fell to "
-                    f"{spy.min():.0%} in {low:%b %Y}</div>", unsafe_allow_html=True)
-    else:
-        st.markdown(f"<div class='section-title'>Back to {base_pp}/{100 - base_pp} whenever stocks drift "
-                    f"{state['threshold_pp']} pp</div>", unsafe_allow_html=True)
+    st.markdown(f"<div class='section-title'>In crises the money moved to T-bills: stocks fell to "
+                f"{spy.min():.0%} in {low:%b %Y}</div>", unsafe_allow_html=True)
     st.plotly_chart(allocation_chart(result, base_pp / 100), key="allocation_chart", config=PLOT_CONFIG,
                     use_container_width=True)
-    on = int(result["brake_on"].iloc[:-1].sum()) if strategy == BRAKE else 0
-    note(f"Bonds (IEF) are {100 - base_pp}%, or 0% while the bond switch is on · green: stocks the brake moved to T-bills · "
-         "red bands: stock-market crises",
-         (f"The brake was on (SPY volatility above {state['vol_target_pp']}%) at {on} review closes ({review.lower()} "
-          "review). " if strategy == BRAKE else "") + "Orders are placed at a review close and executed at the next "
-         "session's close.")
+    on, switched = int(result["brake_on"].iloc[:-1].sum()), int(result["switch_on"].iloc[:-1].sum())
+    note(f"Green: stocks the brake moved to T-bills · amber: bond switch on, so the {100 - base_pp}% in bonds is in "
+         "T-bills too · red: stock-market crises",
+         f"At the {review.lower()} review closes the brake was on {on} times (SPY volatility above "
+         f"{state['vol_target_pp']}%) and the bond switch {switched} times (SPY and IEF moving together over three "
+         "months). Orders are placed at a review close and executed at the next session's close.")
     trades = trades_table(result)
     t1, t2, t3 = st.columns(3)
     t1.metric("Trades in the window", f"{result['trade_count']:,}")
@@ -1049,11 +1027,11 @@ def monte_carlo_page(state, mc, strategy, reference):
     note(f"{shown:,} of {MC_PATHS:,} simulated paths · indicative sample",
          f"Seed {engine.MC_SEED}, {h}-year horizon from ${engine.OPENING_WEALTH:,.0f}. Block bootstrap of 12-month "
          "blocks of joint daily returns 2008–2025, 12 warm-up months, all strategies on the same paths. Uses the "
-         "prospectus rules (15% target, 21 days, 5 pp, 5 bp), not the Setup sliders. It only recombines 2008–2025 "
+         "prospectus rules (15% target, 21 days, bond switch, 5 pp, 5 bp), not the Setup sliders. It only recombines 2008–2025 "
          "and has no contributions or withdrawals.")
     st.plotly_chart(histogram_chart(mc, strategy, reference), key="mc_histogram", config=PLOT_CONFIG,
                     use_container_width=True)
-    mc_table = mc["table"].rename(index=LABEL)
+    mc_table = mc["table"].loc[list(SHOWN)].rename(index=LABEL)
     mc_table.columns = ["Median final", "5th percentile", "95th percentile", "P(final < start)",
                         "P(drawdown > 20%)", f"P(beat {LABEL[MONTHLY]})"]
     st.dataframe(mc_table.style.format({c: "${:,.0f}" for c in mc_table.columns[:3]} |
@@ -1070,17 +1048,14 @@ def method_page(state, px, source):
 - **Data**: daily adjusted closes for SPY, IEF and BIL, {meta['first_session']} to {meta['last_session']}
   ({meta['daily_sessions']:,} sessions). Source: **{meta['price_source']}**.
   Price fingerprint (SHA-256): `{meta['price_panel_sha256']}`. The prospectus notebook prints the same fingerprint.
-- **The Portfolio (volatility brake)**: at each review close ({review.lower()}; the prospectus uses monthly), SPY volatility =
+- **The Portfolio (volatility brake and bond switch)**: at each review close ({review.lower()}; the prospectus uses monthly), SPY volatility =
   sd of the last {state['vol_window']} daily returns up to that close × √252. SPY target = {base_pp}% ×
-  min(1, {state['vol_target_pp']}% / volatility); IEF {100 - base_pp}%, or 0% while the **correlation switch** is on
+  min(1, {state['vol_target_pp']}% / volatility); IEF {100 - base_pp}%, or 0% while the **bond switch** is on
   (SPY and IEF daily returns positively correlated over the last three calendar months, so bonds stopped hedging);
   BIL the rest. Trade at the **next session's close** if the SPY or IEF weight is ≥ {state['threshold_pp']} pp from
   target, the SPY target moved ≥ {state['threshold_pp']} pp, or the switch flipped (no look-ahead).
-- **Variant A (plain band, no brake)**: back to {base_pp}/{100 - base_pp} when the SPY weight is ≥ {state['threshold_pp']} pp from
-  {base_pp}% at a review close.
-- **Buy-and-hold**: {BUY_HOLD.split()[0]} bought at the start and never rebalanced (benchmark choice).
-- **Benchmark C (same-exposure mix)**: the brake's average month-end weights at these settings, reset monthly. It is chosen after the fact, so it
-  is a yardstick for the brake's timing, not an investable rule.
+- **{base_pp}/{100 - base_pp} without rules**: the same mix put back to {base_pp}/{100 - base_pp} every month-end, with no brake and no switch.
+- **SPY**: 100% US stocks.
 - **Costs**: charged on every dollar bought and sold and paid out of the portfolio (self-financing).
 - **Consistency**: every number comes from the same `engine.py` that the submitted notebook embeds, and the tests
   check that the default view reproduces the notebook's published results.
@@ -1095,16 +1070,16 @@ def download_button(state, result, source, strategy, reference):
     date = datetime.now(timezone.utc).date().isoformat()
     csv = result["daily"].assign(
         generated_utc=date, source=source, evaluation_period=f"{years[0]}–{years[1]}", reference=reference,
-        strategy=strategy, vol_target_pct=state["vol_target_pp"], vol_window=state["vol_window"],
+        strategy=strategy, bond_switch=True, vol_target_pct=state["vol_target_pp"], vol_window=state["vol_window"],
         threshold_pp=state["threshold_pp"], cost_bp_per_side=state["cost_bp"], review=state["review"],
         base_weight=state["base_pp"] / 100,
     )
     st.download_button("Download scenario CSV", csv.to_csv(index_label="date"),
-                       file_name=f"vol-brake-scenario-{date}.csv", mime="text/csv")
+                       file_name=f"portfolio-scenario-{date}.csv", mime="text/csv")
 
 
 def main():
-    st.set_page_config(page_title="65/35 Volatility Brake Lab", page_icon="📈", layout="wide")
+    st.set_page_config(page_title="65/35 Brake and Bond Switch", page_icon="📈", layout="wide")
     st.markdown(CSS, unsafe_allow_html=True)
     state = st.session_state
     for key, value in DEFAULTS.items():
@@ -1132,11 +1107,11 @@ def main():
         st.stop()
 
     # Read the widget state first so the heavy work finishes before anything is drawn.
-    strategy, reference = state["strategy"], state["reference"]
+    strategy, reference = BRAKE, state["reference"]
     base_pp, review = state["base_pp"], state["review"]
-    scenario_b = tuple(state[f"b2_{k}"] for k in ("strategy", "vol_target_pp", "vol_window", "threshold_pp",
+    scenario_b = tuple(state[f"b2_{k}"] for k in ("vol_target_pp", "vol_window", "threshold_pp",
                                                    "review", "base_pp", "cost_bp")) if state["compare"] else None
-    settings = (strategy, state["vol_target_pp"], state["vol_window"], state["threshold_pp"], state["cost_bp"],
+    settings = (state["vol_target_pp"], state["vol_window"], state["threshold_pp"], state["cost_bp"],
                 tuple(state["years"]), reference, review, base_pp, scenario_b)
     result = cached_scenario(px, source, RESULT_VERSION, *settings)
     label = names(base_pp)

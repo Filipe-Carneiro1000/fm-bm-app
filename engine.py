@@ -35,10 +35,10 @@ ORDER_COLUMNS = (
     "V_before", "V_after", "traded_SPY", "traded_IEF", "turnover", "cost",
 )
 STRATEGY = "Variant A: no brake (65/35 band)"
-MONTHLY = "65/35 monthly"
+MONTHLY = "65/35 without rules"
 MARKET = "SPY"
-BRAKE = "The Portfolio: 65/35 with a volatility brake"
-SAME_EXPOSURE = "Benchmark C: same-exposure mix (ex post, not an investable rule)"
+BRAKE = "The Portfolio: 65/35 with a volatility brake and a bond switch"
+SAME_EXPOSURE = "Same average mix, held fixed (chosen after the fact)"
 BRAKE_STRATEGIES = (BRAKE, STRATEGY, SAME_EXPOSURE, MONTHLY, MARKET)
 INITIAL = (CONFIG["w_spy"], 1 - CONFIG["w_spy"], 0.)
 BLOCK_MONTHS = 12
@@ -309,8 +309,8 @@ def performance_table(px):
         for name, values in by_market.items()
     })
     implementation = metrics(returns[STRATEGY], returns[MONTHLY], cash)
-    table.loc["Annualised IR vs 65/35 monthly"] = [implementation["ir"], np.nan, np.nan]
-    table.loc["Annualised tracking error vs 65/35 monthly"] = [
+    table.loc["Annualised IR vs 65/35 without rules"] = [implementation["ir"], np.nan, np.nan]
+    table.loc["Annualised tracking error vs 65/35 without rules"] = [
         implementation["tracking_error"], np.nan, np.nan,
     ]
     return table
@@ -571,10 +571,10 @@ METRIC_FORMATS = {
     "Annualised Sharpe": ("ratio", 2), "Maximum month-end drawdown": ("percent", 2),
     "CAGR": ("percent", 2), "Annualised alpha vs SPY": ("percent", 2),
     "Beta vs SPY": ("ratio", 2), "Annualised IR vs SPY": ("ratio", 2),
-    "Annualised IR vs 65/35 monthly": ("ratio", 2),
-    "Annualised tracking error vs 65/35 monthly": ("percent", 2),
+    "Annualised IR vs 65/35 without rules": ("ratio", 2),
+    "Annualised tracking error vs 65/35 without rules": ("percent", 2),
 }
-IMPLEMENTATION_ROWS = ("Annualised IR vs 65/35 monthly", "Annualised tracking error vs 65/35 monthly")
+IMPLEMENTATION_ROWS = ("Annualised IR vs 65/35 without rules", "Annualised tracking error vs 65/35 without rules")
 
 
 def format_metric(label, value):
@@ -585,7 +585,7 @@ def format_metric(label, value):
 
 
 def format_performance_table(table):
-    """Display copy of performance_table(); rows relative to 65/35 monthly are reported for the strategy only."""
+    """Display copy of performance_table(); rows relative to 65/35 without rules are reported for the strategy only."""
     shown = pd.DataFrame({name: [format_metric(label, table.loc[label, name]) for label in table.index]
                           for name in table.columns}, index=table.index)
     shown.loc[list(IMPLEMENTATION_ROWS), [MONTHLY, MARKET]] = "—"
@@ -787,7 +787,7 @@ def same_exposure_weights(brake):
 
 def simulate_same_exposure(px, weights, cost=CONFIG["cost"],
                            start_eval=CONFIG["start_eval"], end_eval=CONFIG["end_eval"]):
-    """Rebalance the ex-post benchmark on the same calendar as 65/35 monthly."""
+    """Rebalance the ex-post benchmark on the same calendar as 65/35 without rules."""
     weights = np.asarray(weights, dtype=float)
     if (weights.shape != (len(PRICE_TICKERS),) or not np.isfinite(weights).all()
             or (weights < 0).any() or not np.isclose(weights.sum(), 1., atol=TOL, rtol=0)
@@ -1087,7 +1087,7 @@ def monte_carlo_figures(result):
 
 
 def figure_brake_wealth(portfolios, px, width_in=6.3):
-    """Figure 1 (brake): month-end net wealth from 1 for the Portfolio, 65/35 monthly and SPY."""
+    """Figure 1 (brake): month-end net wealth from 1 for the Portfolio, 65/35 without rules and SPY."""
     import matplotlib.pyplot as plt
     from matplotlib.dates import YearLocator, DateFormatter
     from matplotlib.transforms import blended_transform_factory
@@ -1144,7 +1144,7 @@ def figure_brake_weight(brake, width_in=6.3):
 
 
 def figure_mc_fan(result, width_in=6.3):
-    """Figure 3: the Portfolio's simulated wealth fan (5–95 and 25–75 percentiles) with the medians of Benchmark C and 65/35 monthly."""
+    """Figure 3: the Portfolio's simulated wealth fan (5–95 and 25–75 percentiles) with the medians of 65/35 without rules and SPY."""
     import matplotlib.pyplot as plt
     from matplotlib.ticker import StrMethodFormatter
 
@@ -1155,7 +1155,7 @@ def figure_mc_fan(result, width_in=6.3):
     ax.fill_between(years, p05, p95, color=PALETTE["navy"], alpha=.12, linewidth=0, label="Portfolio: 5th–95th percentile")
     ax.fill_between(years, p25, p75, color=PALETTE["navy"], alpha=.25, linewidth=0, label="Portfolio: 25th–75th percentile")
     ax.plot(years, p50, color=PALETTE["navy"], linewidth=2, label="Portfolio: median")
-    for name, label, style in ((SAME_EXPOSURE, "Benchmark C (ex post): median", "--"), (MONTHLY, "65/35 monthly: median", ":")):
+    for name, label, style in ((MONTHLY, "65/35 without rules: median", "--"), (MARKET, "SPY: median", ":")):
         median = np.median(result.wealth[:, result.strategies.index(name)], axis=0)
         ax.plot(years, median, color=PALETTE["teal"] if style == "--" else PALETTE["grey"], linestyle=style,
                 linewidth=1.5, label=label)
@@ -1204,7 +1204,7 @@ def sharpe_comparisons(px, results=None):
     brake = (results[BRAKE]["monthly_returns"] - cash).to_numpy()
     brake_boot = _sharpe(brake[draws])
     rows = []
-    for comparator in (STRATEGY, SAME_EXPOSURE):
+    for comparator in (MONTHLY, SAME_EXPOSURE):
         reference = (results[comparator]["monthly_returns"] - cash).to_numpy()
         difference = _sharpe(brake) - _sharpe(reference)
         z, p = memmel_test(brake, reference)
@@ -1235,11 +1235,11 @@ def brake_vs_exposure(px, results, historical, simulation):
     cash = rf_returns(px.loc[base:])
     relative = metrics(results[BRAKE]["monthly_returns"], results[SAME_EXPOSURE]["monthly_returns"], cash)
     for metric in ("ir", "tracking_error"):
-        summary.loc[("Backtest", f"{metric}_vs_benchmark_c"), BRAKE] = relative[metric]
+        summary.loc[("Backtest", f"{metric}_vs_same_mix"), BRAKE] = relative[metric]
     final = simulation.wealth[:, :, -1]
     brake = final[:, simulation.strategies.index(BRAKE)]
     benchmark = final[:, simulation.strategies.index(SAME_EXPOSURE)]
-    summary.loc[("Monte Carlo", "p_final_above_benchmark_c"), BRAKE] = (brake > benchmark).mean()
+    summary.loc[("Monte Carlo", "p_final_above_same_mix"), BRAKE] = (brake > benchmark).mean()
     return summary.sort_index(level=0, sort_remaining=False)
 
 
@@ -1307,9 +1307,9 @@ def published_results(px, *, source=None, portfolios=None, simulation=None, robu
             add("Monte Carlo", strategy, metric, value)
 
     relative = brake_vs_exposure(px, portfolios, historical, simulation)
-    for metric in ("ir_vs_benchmark_c", "tracking_error_vs_benchmark_c"):
-        add("Portfolio vs Benchmark C", BRAKE, metric, relative.loc[("Backtest", metric), BRAKE])
-    add("Portfolio vs Benchmark C", BRAKE, "p_final_above_benchmark_c", relative.loc[("Monte Carlo", "p_final_above_benchmark_c"), BRAKE])
+    for metric in ("ir_vs_same_mix", "tracking_error_vs_same_mix"):
+        add("Portfolio vs same average mix", BRAKE, metric, relative.loc[("Backtest", metric), BRAKE])
+    add("Portfolio vs same average mix", BRAKE, "p_final_above_same_mix", relative.loc[("Monte Carlo", "p_final_above_same_mix"), BRAKE])
 
     for test in sharpe_comparisons(px, portfolios).to_dict("records"):
         test.pop("strategy")
@@ -1335,4 +1335,5 @@ def published_results(px, *, source=None, portfolios=None, simulation=None, robu
     if not orders.empty:
         for metric, value in orders.iloc[0].items():
             add("First order", BRAKE, metric, value)
-    return pd.DataFrame(rows, columns=["section", "series", "measure", "value"])
+    table = pd.DataFrame(rows, columns=["section", "series", "measure", "value"])
+    return table[table["series"] != STRATEGY].reset_index(drop=True)  # the plain band is only an engine check
