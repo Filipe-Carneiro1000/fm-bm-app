@@ -1,4 +1,4 @@
-"""Daily portfolio backtests and reporting shared by the notebook and app."""
+"""Daily portfolio backtests, measures and Monte Carlo behind the app."""
 
 import hashlib
 import time
@@ -25,16 +25,13 @@ CONFIG = {
     "rule": "brake", "vol_target": .15, "vol_window": 21, "corr_months": 3, "corr_limit": 0.0,
     "rf": "BIL", "w_spy": 0.65, "band": 0.05, "cost": 0.0005, "review": "M",
     "start_eval": "2008-01", "end_eval": "2025-12",
-    "order_example_notional_usd": 100_000, "drawdown_example_notional_usd": 500_000,
-    "example_spy_weight": 0.66, "example_hold_spy_weight": 0.64,
-    "figure_order_month": "2020-03",  # the order annotated in Figure 2
 }
 PRICE_TICKERS = (*CONFIG["tickers"], CONFIG["rf"])
 ORDER_COLUMNS = (
     "signal_date", "exec_date", "w_spy_signal", "w_spy_before_exec",
     "V_before", "V_after", "traded_SPY", "traded_IEF", "turnover", "cost",
 )
-STRATEGY = "Variant A: no brake (65/35 band)"
+STRATEGY = "65/35 band (internal check only)"
 MONTHLY = "65/35 without rules"
 MARKET = "SPY"
 BRAKE = "The Portfolio: 65/35 with a volatility brake and a bond switch"
@@ -46,7 +43,6 @@ WARMUP_MONTHS = 12
 OPENING_WEALTH = 100_000.
 MC_SEED = 2270
 TOL = 1e-12
-BAND_HISTORY_START = "2007-12-01"
 
 
 class _NYSECalendar(AbstractHolidayCalendar):
@@ -283,39 +279,6 @@ def metrics(p, b, f):
     }
 
 
-def plot_series(px):
-    """Month-end net wealth for the three prospectus lines, including the base."""
-    band = simulate(px)
-    calendar = simulate(px, rule="calendar")
-    market = _asset_wealth(px, "SPY", CONFIG["start_eval"], CONFIG["end_eval"])
-    return pd.DataFrame({STRATEGY: band["monthly_wealth"],
-                         MONTHLY: calendar["monthly_wealth"], MARKET: market})
-
-
-_PERFORMANCE_ROWS = {
-    "Annualised mean return": "ann_mean", "Annualised volatility": "ann_vol",
-    "Annualised Sharpe": "sharpe", "Maximum month-end drawdown": "max_dd",
-    "CAGR": "cagr", "Annualised alpha vs SPY": "alpha",
-    "Beta vs SPY": "beta", "Annualised IR vs SPY": "ir",
-}
-
-
-def performance_table(px):
-    wealth = plot_series(px)
-    returns, cash = wealth.pct_change().iloc[1:], rf_returns(px)
-    by_market = {name: metrics(returns[name], returns[MARKET], cash) for name in wealth}
-    table = pd.DataFrame({
-        name: {label: values[key] for label, key in _PERFORMANCE_ROWS.items()}
-        for name, values in by_market.items()
-    })
-    implementation = metrics(returns[STRATEGY], returns[MONTHLY], cash)
-    table.loc["Annualised IR vs 65/35 without rules"] = [implementation["ir"], np.nan, np.nan]
-    table.loc["Annualised tracking error vs 65/35 without rules"] = [
-        implementation["tracking_error"], np.nan, np.nan,
-    ]
-    return table
-
-
 def _trading_stats(result, start=None, end=None):
     orders = result["orders"]
     returns = result["monthly_returns"].loc[start:end]
@@ -331,391 +294,6 @@ def _trading_stats(result, start=None, end=None):
         "mean_abs_spy_deviation": deviations.mean(),
         "max_abs_spy_deviation": deviations.max(),
     }
-
-
-def sensitivity_table(px):
-    """One variable at a time. Subperiod returns inherit the full-run holdings."""
-    baseline = simulate(px)
-    calendar = simulate(px, rule="calendar")
-    cash = rf_returns(px)
-    rows = []
-
-    def append(group, scenario, result, comparator=calendar, start=None, end=None, rf=cash):
-        p = result["monthly_returns"].loc[start:end]
-        b = comparator["monthly_returns"].loc[p.index]
-        values = metrics(p, b, rf.loc[p.index])
-        rows.append({
-            "group": group, "scenario": scenario, "months": len(p),
-            "cagr": values["cagr"], "sharpe": values["sharpe"], "max_dd": values["max_dd"],
-            "ir_vs_monthly": values["ir"], "tracking_error_vs_monthly": values["tracking_error"],
-            "monthly_cagr": metrics(b, b, rf.loc[p.index])["cagr"],
-            "monthly_sharpe": metrics(b, b, rf.loc[p.index])["sharpe"],
-            **_trading_stats(result, start, end),
-            **{f"monthly_{key}": value for key, value in _trading_stats(comparator, start, end).items()
-               if key in ("effective_trades", "turnover_per_year", "cost_bp_per_year")},
-        })
-
-    append("Subperiod", "2008–2016", baseline, start="2008", end="2016")
-    append("Subperiod", "2017–2025", baseline, start="2017", end="2025")
-    for bp in (0, 5, 15, 25):
-        cost = bp / 10_000
-        append("Cost per side", f"{bp} bp", simulate(px, cost=cost),
-               simulate(px, rule="calendar", cost=cost))
-    for pp in (0, 2, 5, 10):
-        append("Band", f"{pp} pp", simulate(px, band=pp / 100))
-    append("Risk-free proxy", "0%", baseline, rf=cash * 0)
-    return pd.DataFrame(rows)
-
-
-def _prospectus_derived(rows):
-    """Derived comparisons and dollar illustrations printed in the prospectus."""
-    source = {(section, series, measure): value for section, series, measure, value in rows}
-    cost_drag_saved = (
-        source["Wealth", MONTHLY, "gross_minus_net_final_wealth"]
-        - source["Wealth", STRATEGY, "gross_minus_net_final_wealth"]
-    )
-    net_gap = source["Wealth", STRATEGY, "final_wealth"] - source["Wealth", MONTHLY, "final_wealth"]
-    years = source["Data", "Yahoo Finance", "monthly_observations"] / 12
-    band_trades = source["Trading", STRATEGY, "effective_trades"]
-    notional = CONFIG["order_example_notional_usd"]
-    drawdown_notional = CONFIG["drawdown_example_notional_usd"]
-    weight = CONFIG["example_spy_weight"]
-    hold_weight = CONFIG["example_hold_spy_weight"]
-    target_weight = CONFIG["w_spy"]
-    holdings = notional * np.array([weight, 1 - weight])
-    target = np.array([target_weight, 1 - target_weight])
-    after = _reset(holdings, target, CONFIG["cost"])
-    band_dd = source["Wealth", STRATEGY, "worst_drawdown"]
-    spy_dd = source["Wealth", MARKET, "worst_drawdown"]
-    values = {
-        "cagr_diff_band_minus_monthly": source["Performance", STRATEGY, "CAGR"] - source["Performance", MONTHLY, "CAGR"],
-        "net_final_gap_band_minus_monthly": net_gap,
-        "gross_final_gap_band_minus_monthly": (
-            source["Wealth", STRATEGY, "gross_final_wealth"] - source["Wealth", MONTHLY, "gross_final_wealth"]
-        ),
-        "cost_drag_saved_band_vs_monthly": cost_drag_saved,
-        "cost_bp_per_year_saved": source["Trading", MONTHLY, "cost_bp_per_year"] - source["Trading", STRATEGY, "cost_bp_per_year"],
-        "turnover_per_year_saved": source["Trading", MONTHLY, "turnover_per_year"] - source["Trading", STRATEGY, "turnover_per_year"],
-        "dd_diff_spy_minus_band": spy_dd - band_dd,
-        "cagr_diff_2pp_minus_monthly": source["Band", "2 pp", "cagr"] - source["Band", "2 pp", "monthly_cagr"],
-        "share_of_edge_from_costs": cost_drag_saved / net_gap if net_gap else np.nan,
-        "vol_ratio_band_to_spy": source["Performance", STRATEGY, "Annualised volatility"] / source["Performance", MARKET, "Annualised volatility"],
-        "band_trades_per_year": band_trades / years,
-        "monthly_to_band_trade_ratio": source["Trading", MONTHLY, "effective_trades"] / band_trades if band_trades else np.nan,
-        "years": years,
-        "order_example_notional_usd": notional,
-        "example_spy_weight": weight,
-        "example_hold_spy_weight": hold_weight,
-        "example_spy_deviation": weight - target_weight,
-        "example_hold_spy_deviation": hold_weight - target_weight,
-        "example_sell_spy_usd": holdings[0] - after[0],
-        "example_buy_ief_usd": after[1] - holdings[1],
-        "example_cost_usd": notional - after.sum(),
-        "drawdown_example_notional_usd": drawdown_notional,
-        "drawdown_example_spy_usd": spy_dd * drawdown_notional,
-        "drawdown_example_band_usd": band_dd * drawdown_notional,
-        "monthly_wealth_points": source["Data", "Yahoo Finance", "monthly_observations"] + 1,
-    }
-    for measure, field, direction in (
-        ("order_example_V_before_usd", "V_before", 1),
-        ("order_example_buy_spy_usd", "traded_SPY", 1),
-        ("order_example_sell_ief_usd", "traded_IEF", -1),
-        ("order_example_cost_usd", "cost", 1),
-    ):
-        values[measure] = direction * notional * source.get(("First order", STRATEGY, field), np.nan)
-    return values
-
-
-def published_band_results(px):
-    """Archive-compatible results for the original 60/40 band."""
-    px = px.loc[BAND_HISTORY_START:]
-    band, calendar = simulate(px), simulate(px, rule="calendar")
-    lines, table = plot_series(px), performance_table(px)
-    rows = []
-
-    def add(section, series, measure, value):
-        rows.append((section, series, measure, value))
-
-    for name in table:
-        for measure, value in table[name].items():
-            add("Performance", name, measure, value)
-        dd, peak, trough = _drawdown(lines[name])
-        add("Wealth", name, "final_wealth", lines[name].iloc[-1])
-        add("Wealth", name, "worst_drawdown", dd)
-        add("Wealth", name, "drawdown_peak", peak.date().isoformat())
-        add("Wealth", name, "drawdown_trough", trough.date().isoformat())
-        for year in ("2008", "2022"):
-            returns = lines[name].pct_change().loc[year]
-            add("Historical episode", name, f"{year} net return", (1 + returns).prod() - 1)
-    for name, result in ((STRATEGY, band), (MONTHLY, calendar)):
-        for measure, value in _trading_stats(result).items():
-            add("Trading", name, measure, value)
-        gross_final = simulate(px, rule="band" if name == STRATEGY else "calendar",
-                               cost=0)["monthly_wealth"].iloc[-1]
-        add("Wealth", name, "gross_final_wealth", gross_final)
-        add("Wealth", name, "gross_minus_net_final_wealth", gross_final - lines[name].iloc[-1])
-    for row in sensitivity_table(px).to_dict("records"):
-        group, scenario = row.pop("group"), row.pop("scenario")
-        for measure, value in row.items():
-            add(group, scenario, measure, value)
-    for name in ("w_spy", "band", "cost", "start", "end", "start_eval", "end_eval"):
-        add("Assumptions", STRATEGY, name, BAND_HISTORY_START if name == "start" else CONFIG[name])
-    add("Data", "Yahoo Finance", "monthly_observations", len(band["monthly_returns"]))
-    add("Data", "Yahoo Finance", "daily_sessions", len(px))
-    returns = px.loc[:, list(PRICE_TICKERS)].pct_change().iloc[1:].astype("<f8")
-    digest = hashlib.sha256(returns.index.to_numpy(dtype="datetime64[ns]").astype("<i8").tobytes()
-                            + returns.to_numpy().tobytes()).hexdigest()
-    add("Data", "Yahoo Finance", "daily_returns_sha256", digest)
-    if not band["orders"].empty:
-        for measure, value in band["orders"].iloc[0].items():
-            add("First order", STRATEGY, measure, value)
-    for measure, value in _prospectus_derived(rows).items():
-        add("Derived", STRATEGY, measure, value)
-    base = band["daily_wealth"].index[0]
-    spy_daily = px.loc[base:band["daily_wealth"].index[-1], MARKET]
-    for name, daily_wealth in (
-        (STRATEGY, band["daily_wealth"]),
-        (MONTHLY, calendar["daily_wealth"]),
-        (MARKET, spy_daily / spy_daily.iloc[0]),
-    ):
-        drawdown, peak, trough = _drawdown(daily_wealth)
-        add("Wealth", name, "worst_daily_drawdown", drawdown)
-        add("Wealth", name, "daily_drawdown_peak", peak.date().isoformat())
-        add("Wealth", name, "daily_drawdown_trough", trough.date().isoformat())
-        add("Derived", name, "daily_dd_usd_500k", drawdown * CONFIG["drawdown_example_notional_usd"])
-    return pd.DataFrame(rows, columns=["section", "series", "measure", "value"])
-
-
-def run_self_checks(px):
-    """Executable checks from PLAN §8, suitable for a standalone notebook cell."""
-    validate_prices(px)
-    net = simulate(px)
-    weights, orders = net["daily_weights"], net["orders"]
-    np.testing.assert_allclose(weights.sum(axis=1), 1, rtol=0, atol=1e-12)
-    assert weights.ge(0).all().all() and net["daily_wealth"].gt(0).all()
-    assert not orders.empty
-    traded = orders[["traded_SPY", "traded_IEF"]]
-    np.testing.assert_allclose(orders["V_before"] - orders["V_after"], orders["cost"], atol=1e-12)
-    np.testing.assert_allclose(traded.sum(axis=1), -orders["cost"], atol=1e-12)
-    np.testing.assert_allclose(traded.abs().sum(axis=1) * CONFIG["cost"], orders["cost"], atol=1e-12)
-    session_numbers = px.index.get_indexer(orders["exec_date"])
-    np.testing.assert_array_equal(px.index[session_numbers - 1], orders["signal_date"])
-
-    gross = simulate(px, cost=0)
-    assert gross["orders"]["cost"].eq(0).all()
-    np.testing.assert_allclose(gross["orders"]["V_before"], gross["orders"]["V_after"], atol=1e-12)
-    for rule in ("band", "calendar"):
-        gross_run = simulate(px, rule=rule, cost=0)
-        daily_returns = 1 + px.loc[gross_run["daily_wealth"].index, list(CONFIG["tickers"])].pct_change()
-        strategy_relatives = (daily_returns * gross_run["daily_weights"].shift()).sum(axis=1).iloc[1:]
-        np.testing.assert_allclose(strategy_relatives.cumprod(), gross_run["daily_wealth"].iloc[1:],
-                                   rtol=0, atol=1e-10)
-
-    hold = simulate(px, rule="buyhold")
-    assert hold["orders"].empty and hold["orders"]["cost"].sum() == 0
-    holdings = px.loc[hold["daily_wealth"].index, list(CONFIG["tickers"])]
-    weights_at_start = np.array([CONFIG["w_spy"], 1 - CONFIG["w_spy"]])
-    np.testing.assert_allclose(hold["daily_wealth"], (holdings / holdings.iloc[0]) @ weights_at_start,
-                               rtol=0, atol=1e-10)
-    zero_band, calendar = simulate(px, band=0), simulate(px, rule="calendar")
-    pd.testing.assert_frame_equal(zero_band["orders"], calendar["orders"])
-    pd.testing.assert_series_equal(zero_band["daily_wealth"], calendar["daily_wealth"])
-
-    w, b = CONFIG["w_spy"], CONFIG["band"]
-    for boundary, expected in ((w + b, 1), (w + b - 0.0001, 0), (w - b, 1)):
-        ratio = boundary / (1 - boundary) * ((1 - CONFIG["w_spy"]) / CONFIG["w_spy"])
-        mini = pd.DataFrame(
-            {"SPY": [1, ratio, 1.10], "IEF": 1.0},
-            index=pd.to_datetime(["2007-12-31", "2008-01-31", "2008-02-01"]),
-        )
-        assert len(simulate(mini, start_eval="2008-01", end_eval="2008-02")["orders"]) == expected
-
-    cutoff = pd.Timestamp("2016-12-30")
-    altered = px.copy()
-    altered.loc[altered.index > cutoff, "SPY"] *= 1.3
-    # A still-pending signal is observable in the log through its later execution.
-    changed = simulate(altered)
-    pd.testing.assert_series_equal(net["daily_wealth"].loc[:cutoff], changed["daily_wealth"].loc[:cutoff])
-    signal_cols = ["signal_date", "exec_date", "w_spy_signal"]
-    pd.testing.assert_frame_equal(
-        orders.loc[orders["signal_date"] <= cutoff, signal_cols].reset_index(drop=True),
-        changed["orders"].loc[changed["orders"]["signal_date"] <= cutoff, signal_cols].reset_index(drop=True),
-    )
-    pd.testing.assert_frame_equal(orders.loc[orders["exec_date"] <= cutoff],
-                                  changed["orders"].loc[changed["orders"]["exec_date"] <= cutoff])
-    monthly = net["monthly_returns"]
-    assert len(monthly) == 216 and len(net["monthly_wealth"]) == 217
-    assert net["monthly_wealth"].iloc[0] == 1.0
-    assert monthly.index.equals(spy_returns(px).index) and monthly.index.equals(rf_returns(px).index)
-    np.testing.assert_allclose((1 + monthly).cumprod(), net["monthly_wealth"].iloc[1:], atol=1e-12)
-
-
-# ---------- Reporting: display rules and charts shared by the notebook and the Word builder ----------
-PALETTE = {
-    "navy": "#12326E",      # Nova Deep Cobalt: strategy and headings
-    "teal": "#0E7C86",      # single accent: monthly 65/35 and markers
-    "grey": "#8A8F98",      # market reference
-    "charcoal": "#2E3440",  # text and target line
-    "grid": "#E3E6EA",
-    "corridor": "#DCEFF0",  # tolerance band
-}
-SERIES_STYLE = {  # distinguishable in grayscale: solid / dashed / dotted
-    STRATEGY: {"color": PALETTE["navy"], "linestyle": "-", "linewidth": 2.0},
-    MONTHLY: {"color": PALETTE["teal"], "linestyle": "--", "linewidth": 1.6},
-    MARKET: {"color": PALETTE["grey"], "linestyle": ":", "linewidth": 1.9},
-}
-# Each performance row: display unit and decimals. "n.a." = undefined (zero tracking error);
-# "—" = comparison not reported by design.
-METRIC_FORMATS = {
-    "Annualised mean return": ("percent", 2), "Annualised volatility": ("percent", 2),
-    "Annualised Sharpe": ("ratio", 2), "Maximum month-end drawdown": ("percent", 2),
-    "CAGR": ("percent", 2), "Annualised alpha vs SPY": ("percent", 2),
-    "Beta vs SPY": ("ratio", 2), "Annualised IR vs SPY": ("ratio", 2),
-    "Annualised IR vs 65/35 without rules": ("ratio", 2),
-    "Annualised tracking error vs 65/35 without rules": ("percent", 2),
-}
-IMPLEMENTATION_ROWS = ("Annualised IR vs 65/35 without rules", "Annualised tracking error vs 65/35 without rules")
-
-
-def format_metric(label, value):
-    unit, decimals = METRIC_FORMATS[label]
-    if pd.isna(value):
-        return "n.a."
-    return f"{value:.{decimals}%}" if unit == "percent" else f"{value:.{decimals}f}"
-
-
-def format_performance_table(table):
-    """Display copy of performance_table(); rows relative to 65/35 without rules are reported for the strategy only."""
-    shown = pd.DataFrame({name: [format_metric(label, table.loc[label, name]) for label in table.index]
-                          for name in table.columns}, index=table.index)
-    shown.loc[list(IMPLEMENTATION_ROWS), [MONTHLY, MARKET]] = "—"
-    return shown
-
-
-
-def cost_exhibit(sensitivity):
-    """Prospectus exhibit: how much do trading costs change the result? (cost per side varies)."""
-    rows = sensitivity[sensitivity["group"] == "Cost per side"].set_index("scenario")
-    return pd.DataFrame({
-        "band_cagr": rows["cagr"], "monthly_cagr": rows["monthly_cagr"],
-        "cagr_gap_pp": 100 * (rows["cagr"] - rows["monthly_cagr"]),
-        "band_cost_bp": rows["cost_bp_per_year"], "monthly_cost_bp": rows["monthly_cost_bp_per_year"],
-    })
-
-
-def band_exhibit(sensitivity):
-    """Prospectus exhibit: what does a wider band trade off? (band width varies; 0 pp = monthly 60/40)."""
-    rows = sensitivity[sensitivity["group"] == "Band"].set_index("scenario")
-    return pd.DataFrame({
-        "cagr": rows["cagr"], "cagr_gap_pp": 100 * (rows["cagr"] - rows["monthly_cagr"]),
-        "rebalances": rows["effective_trades"].astype(int), "turnover": rows["turnover_per_year"],
-        "cost_bp": rows["cost_bp_per_year"], "avg_drift_pp": 100 * rows["mean_abs_spy_deviation"],
-        "max_drift_pp": 100 * rows["max_abs_spy_deviation"],
-    })
-
-def _clean_axes(ax):
-    for side in ("top", "right", "left"):
-        ax.spines[side].set_visible(False)
-    ax.spines["bottom"].set_color(PALETTE["grey"])
-    ax.grid(axis="y", color=PALETTE["grid"], linewidth=0.6)
-    ax.set_axisbelow(True)
-    ax.tick_params(axis="both", colors=PALETTE["charcoal"], labelsize=8)
-    ax.tick_params(axis="y", length=0)
-    ax.yaxis.label.set_color(PALETTE["charcoal"])
-
-
-def _spread(values, min_gap):
-    """Shift sorted label positions apart by at least min_gap, keeping their order."""
-    order = sorted(values, key=values.get)
-    placed = {}
-    for name in order:
-        y = values[name]
-        if placed:
-            y = max(y, max(placed.values()) + min_gap)
-        placed[name] = y
-    return placed
-
-
-def figure_wealth(px, width_in=6.3):
-    """Figure 1: month-end net wealth from 1 at the base date, plus the band-minus-monthly gap."""
-    import matplotlib.pyplot as plt
-    from matplotlib.dates import YearLocator, DateFormatter
-    from matplotlib.transforms import blended_transform_factory
-
-    lines = plot_series(px)
-    fig, (ax, gap_ax) = plt.subplots(2, 1, figsize=(width_in, 0.64 * width_in), sharex=True,
-                                     gridspec_kw={"height_ratios": [3.2, 1], "hspace": 0.12})
-    for name in lines:
-        ax.plot(lines.index, lines[name], **SERIES_STYLE[name])
-    end = lines.index[-1]
-    beside = blended_transform_factory(ax.transAxes, ax.transData)  # x in axes units, y in data units
-    for name, y in _spread(lines.iloc[-1].to_dict(), min_gap=0.42).items():
-        ax.text(1.015, y, f"{name}  {lines[name].iloc[-1]:.2f}", transform=beside, va="center",
-                fontsize=8, color=SERIES_STYLE[name]["color"])
-    ax.axhline(1, color=PALETTE["grey"], linewidth=0.6)
-    ax.set_ylabel("Net wealth (USD, start = 1)", fontsize=8)
-    ax.set_ylim(0, lines.max().max() * 1.08)
-    _clean_axes(ax)
-
-    gap = lines[STRATEGY] - lines[MONTHLY]
-    gap_ax.fill_between(gap.index, 0, gap, color=PALETTE["navy"], alpha=0.18, linewidth=0)
-    gap_ax.plot(gap.index, gap, color=PALETTE["navy"], linewidth=1.1)
-    gap_ax.axhline(0, color=PALETTE["charcoal"], linewidth=0.7)
-    gap_ax.text(1.015, gap.iloc[-1], f"{gap.iloc[-1]:+.3f}",
-                transform=blended_transform_factory(gap_ax.transAxes, gap_ax.transData),
-                va="center", fontsize=8, color=PALETTE["navy"])
-    gap_ax.set_ylabel("Band minus\nmonthly (USD)", fontsize=8)
-    _clean_axes(gap_ax)
-    gap_ax.xaxis.set_major_locator(YearLocator(2))
-    gap_ax.xaxis.set_major_formatter(DateFormatter("%Y"))
-    gap_ax.set_xlim(lines.index[0], end)
-    fig.subplots_adjust(left=0.1, right=0.78, top=0.97, bottom=0.08)
-    return fig
-
-
-def figure_weight(px, width_in=6.3):
-    """Figure 2: month-end SPY weight, target, tolerance corridor, signals and next-session executions."""
-    import matplotlib.pyplot as plt
-    from matplotlib.dates import YearLocator, DateFormatter
-
-    sim = simulate(px)
-    weights, orders = sim["monthly_w_spy"] * 100, sim["orders"]
-    target, band = 100 * CONFIG["w_spy"], 100 * CONFIG["band"]
-    executed = sim["daily_weights"]["SPY"].reindex(orders["exec_date"]) * 100
-
-    fig, ax = plt.subplots(figsize=(width_in, 0.46 * width_in))
-    ax.axhspan(target - band, target + band, color=PALETTE["corridor"], linewidth=0,
-               label=f"Corridor {target - band:.0f}%–{target + band:.0f}%")
-    ax.axhline(target, color=PALETTE["charcoal"], linewidth=0.9, label=f"Target {target:.0f}%")
-    ax.plot(weights.index, weights, color=PALETTE["navy"], linewidth=1.3, label="Month-end weight")
-    ax.vlines(orders["exec_date"], orders["w_spy_signal"] * 100, executed, color=PALETTE["teal"], linewidth=0.8)
-    ax.scatter(orders["signal_date"], orders["w_spy_signal"] * 100, s=22, facecolors="white",
-               edgecolors=PALETTE["teal"], linewidths=1.2, zorder=3, label="Signal (month-end close)")
-    ax.scatter(orders["exec_date"], executed, s=16, marker="D", color=PALETTE["teal"], zorder=3,
-               label="Execution (next session's close)")
-    month = pd.Period(CONFIG["figure_order_month"], freq="M")
-    shown = orders.loc[orders["signal_date"].dt.to_period("M") == month].iloc[0]
-    side = "below" if shown.w_spy_signal < CONFIG["w_spy"] else "above"
-    edge = target - band if side == "below" else target + band
-    day = lambda d: f"{d.day} {d:%b %Y}"  # noqa: E731
-    ax.annotate(f"{day(shown.signal_date)} close: weight {100 * shown.w_spy_signal:.1f}%, {side} {edge:.0f}%\n"
-                f"Order executed at the {day(shown.exec_date)} close, back to {target:.0f}%",
-                xy=(shown.signal_date, 100 * shown.w_spy_signal), xytext=(0.655, 0.07), textcoords="axes fraction",
-                ha="right", fontsize=7.5, color=PALETTE["charcoal"],
-                arrowprops={"arrowstyle": "-", "color": PALETTE["charcoal"], "linewidth": 0.7})
-    ax.set_ylabel("SPY weight (% of portfolio)", fontsize=8)
-    low = min(weights.min(), target - band) - 2
-    high = max(weights.max(), target + band) + 1.5
-    ax.set_ylim(low, high)
-    ax.xaxis.set_major_locator(YearLocator(2))
-    ax.xaxis.set_major_formatter(DateFormatter("%Y"))
-    ax.set_xlim(weights.index[0], weights.index[-1])
-    _clean_axes(ax)
-    ax.legend(loc="upper center", bbox_to_anchor=(0.5, -0.1), ncol=3, frameon=False, fontsize=7.5,
-              handlelength=1.8, columnspacing=1.2)
-    fig.subplots_adjust(left=0.09, right=0.98, top=0.97, bottom=0.27)
-    return fig
-
 
 
 # ---------- Official volatility-brake strategy and experiment statistics ----------
@@ -1047,129 +625,6 @@ def monte_carlo(px, *, paths=10_000, seed=MC_SEED, horizon_months=120, exposure_
     return MonteCarlo(starts, wealth * OPENING_WEALTH, seed=seed)
 
 
-def monte_carlo_figures(result):
-    """Return the wealth fan and final-wealth histogram from one set of draws."""
-    from matplotlib.figure import Figure
-    from matplotlib.ticker import FuncFormatter, MaxNLocator, StrMethodFormatter
-
-    p05, median, p95 = np.quantile(result.wealth, [.05, .50, .95], axis=0)
-    fan = Figure(figsize=(12, 7), layout="constrained")
-    hist = Figure(figsize=(12, 7), layout="constrained")
-    fan_axes = fan.subplots(2, 3, sharex=True, sharey=True)
-    hist_axes = hist.subplots(2, 3, sharex=True, sharey=True)
-    years = np.arange(result.wealth.shape[2]) / 12
-    final = result.wealth[:, :, -1]
-    bins = np.linspace(final.min(), final.max(), 45)
-    for i, name in enumerate(result.strategies):
-        color = f"C{i}"
-        axis = fan_axes.flat[i]
-        axis.fill_between(years, p05[i], p95[i], color=color, alpha=.24, label="5th–95th percentile")
-        axis.plot(years, median[i], color=color, label="Median")
-        axis.axhline(OPENING_WEALTH, color="0.45", linewidth=.8)
-        axis.set_title(name.replace(" (ex-post benchmark", "\n(ex-post benchmark"), fontsize=9 if name == SAME_EXPOSURE else None)
-        axis.yaxis.set_major_formatter(StrMethodFormatter('${x:,.0f}'))
-        axis = hist_axes.flat[i]
-        axis.hist(final[:, i], bins=bins, color=color)
-        axis.axvline(OPENING_WEALTH, color="0.45", linewidth=.8)
-        axis.set_title(name.replace(" (ex-post benchmark", "\n(ex-post benchmark"), fontsize=9 if name == SAME_EXPOSURE else None)
-        axis.xaxis.set_major_locator(MaxNLocator(nbins=4))
-        axis.xaxis.set_major_formatter(FuncFormatter(lambda dollars, _: f"${dollars / 1_000:,.0f}k"))
-    fan_axes.flat[-1].axis("off")
-    hist_axes.flat[-1].axis("off")
-    handles, labels = fan_axes.flat[0].get_legend_handles_labels()
-    fan_axes.flat[-1].legend(handles, labels, loc="center", frameon=False)
-    fan.suptitle("Simulated wealth by strategy")
-    fan.supxlabel("Years since investment")
-    hist.suptitle("Final wealth by strategy")
-    hist.supxlabel("Final wealth (USD)")
-    hist.supylabel("Number of paths")
-    return fan, hist
-
-
-def figure_brake_wealth(portfolios, px, width_in=6.3):
-    """Figure 1 (brake): month-end net wealth from 1 for the Portfolio, 65/35 without rules and SPY."""
-    import matplotlib.pyplot as plt
-    from matplotlib.dates import YearLocator, DateFormatter
-    from matplotlib.transforms import blended_transform_factory
-
-    lines = pd.DataFrame({BRAKE: portfolios[BRAKE]["monthly_wealth"], MONTHLY: portfolios[MONTHLY]["monthly_wealth"]})
-    lines[MARKET] = px.loc[lines.index, "SPY"] / px.loc[lines.index[0], "SPY"]
-    style = {BRAKE: SERIES_STYLE[STRATEGY], MONTHLY: SERIES_STYLE[MONTHLY], MARKET: SERIES_STYLE[MARKET]}
-    fig, ax = plt.subplots(figsize=(width_in, 0.5 * width_in))
-    for name in lines:
-        ax.plot(lines.index, lines[name], **style[name])
-    beside = blended_transform_factory(ax.transAxes, ax.transData)
-    for name, y in _spread(lines.iloc[-1].to_dict(), min_gap=0.42).items():
-        label = "The Portfolio" if name == BRAKE else name  # the full name does not fit beside the plot
-        ax.text(1.015, y, f"{label}  {lines[name].iloc[-1]:.2f}", transform=beside, va="center",
-                fontsize=8, color=style[name]["color"])
-    ax.axhline(1, color=PALETTE["grey"], linewidth=0.6)
-    ax.set_ylabel("Net wealth (USD, start = 1)", fontsize=8)
-    ax.set_ylim(0, lines.max().max() * 1.08)
-    ax.xaxis.set_major_locator(YearLocator(2))
-    ax.xaxis.set_major_formatter(DateFormatter("%Y"))
-    ax.set_xlim(lines.index[0], lines.index[-1])
-    _clean_axes(ax)
-    fig.subplots_adjust(left=0.09, right=0.72, top=0.97, bottom=0.1)
-    return fig
-
-
-def figure_brake_weight(brake, width_in=6.3):
-    """Figure 2 (brake): month-end SPY weight against the 60% ceiling, with the brake's target and trades."""
-    import matplotlib.pyplot as plt
-    from matplotlib.dates import YearLocator, DateFormatter
-
-    weights = 100 * brake["monthly_w_spy"]
-    signals, orders = brake["signals"], brake["orders"]
-    target = 100 * signals["SPY"]
-    fig, ax = plt.subplots(figsize=(width_in, 0.46 * width_in))
-    ax.fill_between(target.index, target, 100 * INITIAL[0], where=signals["active"], step="post",
-                    color=PALETTE["corridor"], linewidth=0, label="Brake on (SPY volatility > 15%)")
-    ax.axhline(100 * INITIAL[0], color=PALETTE["charcoal"], linewidth=0.9, label=f"Ceiling {100 * INITIAL[0]:.0f}%")
-    ax.step(target.index, target, where="post", color=PALETTE["teal"], linewidth=1.0, linestyle="--",
-            label="Brake target")
-    ax.plot(weights.index, weights, color=PALETTE["navy"], linewidth=1.3, label="Month-end weight")
-    ax.scatter(orders["signal_date"], 100 * orders["w_spy_signal"], s=12, facecolors="white",
-               edgecolors=PALETTE["teal"], linewidths=1.0, zorder=3, label="Trade signal")
-    ax.set_ylabel("SPY weight (% of portfolio)", fontsize=8)
-    ax.set_ylim(0, 100 * INITIAL[0] + 6)
-    ax.xaxis.set_major_locator(YearLocator(2))
-    ax.xaxis.set_major_formatter(DateFormatter("%Y"))
-    ax.set_xlim(weights.index[0], weights.index[-1])
-    _clean_axes(ax)
-    ax.legend(loc="upper center", bbox_to_anchor=(0.5, -0.1), ncol=3, frameon=False, fontsize=7.5,
-              handlelength=1.8, columnspacing=1.2)
-    fig.subplots_adjust(left=0.09, right=0.98, top=0.97, bottom=0.27)
-    return fig
-
-
-def figure_mc_fan(result, width_in=6.3):
-    """Figure 3: the Portfolio's simulated wealth fan (5–95 and 25–75 percentiles) with the medians of 65/35 without rules and SPY."""
-    import matplotlib.pyplot as plt
-    from matplotlib.ticker import StrMethodFormatter
-
-    years = np.arange(result.wealth.shape[2]) / 12
-    brake = result.wealth[:, result.strategies.index(BRAKE)]
-    p05, p25, p50, p75, p95 = np.quantile(brake, [.05, .25, .5, .75, .95], axis=0)
-    fig, ax = plt.subplots(figsize=(width_in, 0.5 * width_in))
-    ax.fill_between(years, p05, p95, color=PALETTE["navy"], alpha=.12, linewidth=0, label="Portfolio: 5th–95th percentile")
-    ax.fill_between(years, p25, p75, color=PALETTE["navy"], alpha=.25, linewidth=0, label="Portfolio: 25th–75th percentile")
-    ax.plot(years, p50, color=PALETTE["navy"], linewidth=2, label="Portfolio: median")
-    for name, label, style in ((MONTHLY, "65/35 without rules: median", "--"), (MARKET, "SPY: median", ":")):
-        median = np.median(result.wealth[:, result.strategies.index(name)], axis=0)
-        ax.plot(years, median, color=PALETTE["teal"] if style == "--" else PALETTE["grey"], linestyle=style,
-                linewidth=1.5, label=label)
-    ax.axhline(OPENING_WEALTH, color=PALETTE["grey"], linewidth=0.6)
-    ax.set_xlabel("Years since investment", fontsize=8)
-    ax.set_ylabel("Wealth (USD)", fontsize=8)
-    ax.yaxis.set_major_formatter(StrMethodFormatter("${x:,.0f}"))
-    ax.set_xlim(0, years[-1])
-    _clean_axes(ax)
-    ax.legend(loc="upper left", frameon=False, fontsize=7.5)
-    fig.subplots_adjust(left=0.13, right=0.98, top=0.97, bottom=0.14)
-    return fig
-
-
 def _sharpe(excess):
     return excess.mean(axis=-1) / excess.std(axis=-1, ddof=1)
 
@@ -1222,7 +677,7 @@ def sharpe_comparisons(px, results=None):
 
 
 def brake_vs_exposure(px, results, historical, simulation):
-    """Return the B-versus-D historical and paired simulation comparisons."""
+    """Return the Portfolio-versus-same-mix historical and paired simulation comparisons."""
     names = [BRAKE, SAME_EXPOSURE]
     bt_columns = ["max_dd", "return_2008", "return_2020", "return_2022", "ann_vol", "sharpe"]
     simulated = simulation.table()
@@ -1241,7 +696,6 @@ def brake_vs_exposure(px, results, historical, simulation):
     benchmark = final[:, simulation.strategies.index(SAME_EXPOSURE)]
     summary.loc[("Monte Carlo", "p_final_above_same_mix"), BRAKE] = (brake > benchmark).mean()
     return summary.sort_index(level=0, sort_remaining=False)
-
 
 
 def monte_carlo_robustness(px, baseline=None, *, exposure_weights=None, horizon_months=120):
@@ -1278,7 +732,7 @@ def price_panel_metadata(px, source=None):
 
 
 def published_results(px, *, source=None, portfolios=None, simulation=None, robustness=None):
-    """Full-precision official results. Pass precomputed simulations to reuse notebook runs."""
+    """Full-precision official results. Pass precomputed simulations to reuse them."""
     portfolios = brake_portfolios(px) if portfolios is None else portfolios
     historical = brake_backtest(px, portfolios)
     weights = same_exposure_weights(portfolios[BRAKE])

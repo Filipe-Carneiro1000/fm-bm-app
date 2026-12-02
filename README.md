@@ -10,4 +10,4 @@ pip install -r requirements.txt
 streamlit run app.py
 ```
 
-`engine.py` is the same calculation engine as the submitted notebook. The app opens on a frozen price snapshot (`data/prices_snapshot.csv`), the same prices as the prospectus, and can switch to live Yahoo Finance prices.
+`app.py` draws the pages and `engine.py` does the calculations, with the same rules as the submitted notebook. The app opens on a frozen price snapshot (`data/prices_snapshot.csv`), the same prices as the prospectus, and can switch to live Yahoo Finance prices.
