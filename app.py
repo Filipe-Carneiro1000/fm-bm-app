@@ -1047,7 +1047,7 @@ def method_page(state, px, source):
     st.markdown(f"""
 - **Data**: daily adjusted closes for SPY, IEF and BIL, {meta['first_session']} to {meta['last_session']}
   ({meta['daily_sessions']:,} sessions). Source: **{meta['price_source']}**.
-  Price fingerprint (SHA-256): `{meta['price_panel_sha256']}`. The prospectus notebook prints the same fingerprint.
+  Price fingerprint (SHA-256): `{meta['price_panel_sha256']}`.
 - **The Portfolio (volatility brake and bond switch)**: at each review close ({review.lower()}; the prospectus uses monthly), SPY volatility =
   sd of the last {state['vol_window']} daily returns up to that close × √252. SPY target = {base_pp}% ×
   min(1, {state['vol_target_pp']}% / volatility); IEF {100 - base_pp}%, or 0% while the **bond switch** is on
@@ -1057,8 +1057,8 @@ def method_page(state, px, source):
 - **{base_pp}/{100 - base_pp} without rules**: the same mix put back to {base_pp}/{100 - base_pp} every month-end, with no brake and no switch.
 - **SPY**: 100% US stocks.
 - **Costs**: charged on every dollar bought and sold and paid out of the portfolio (self-financing).
-- **Consistency**: every number comes from the same `engine.py` that the submitted notebook embeds, and the tests
-  check that the default view reproduces the notebook's published results.
+- **Consistency**: the app and the submitted notebook use the same rules, and the tests check that the default view
+  gives the notebook's results.
 """)
     st.toggle("Use live Yahoo Finance prices", key="live_prices",
               help="Off (default): the frozen price snapshot behind the prospectus, so every number matches the "
