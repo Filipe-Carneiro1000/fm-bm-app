@@ -67,8 +67,7 @@ COLORS = {BRAKE: "#0071E3", MONTHLY: "#3A3A3C", MARKET: "#AEAEB2",
 ACCENT = "0,113,227"
 DASHES = {BRAKE: "solid", MONTHLY: "dash", MARKET: "dot", SCENARIO_B: "solid"}
 GRID, TEXT, MUTED = "rgba(0,0,0,0.06)", "#1D1D1F", "#86868B"
-PLOT_CONFIG = {"scrollZoom": False, "displaylogo": False, "doubleClick": "reset",
-               "modeBarButtonsToRemove": ["lasso2d", "select2d", "autoScale2d", "toImage"]}
+PLOT_CONFIG = {"scrollZoom": False, "displayModeBar": False}
 
 
 # ---------------------------------------------------------------- calculations
@@ -270,17 +269,18 @@ def performance_table(histories, cash, reference, strategy, label=LABEL):
 
 # ---------------------------------------------------------------- charts
 def styled(fig, x_range, y_range=None, y_title="", height=420, percent=False, log=False):
-    """Dark, borderless chart whose zoom cannot leave the data (double-click resets)."""
+    """Dark, borderless chart: pointing shows the values, with a thin grey guide line."""
     fig.update_layout(
         height=height, template="plotly_white", paper_bgcolor="rgba(0,0,0,0)", plot_bgcolor="rgba(0,0,0,0)",
-        font={"color": TEXT, "size": 13}, margin={"l": 8, "r": 12, "t": 34, "b": 44}, hovermode="x unified",
+        font={"color": TEXT, "size": 13}, margin={"l": 8, "r": 12, "t": 48, "b": 48}, hovermode="x unified", dragmode=False,
         legend={"orientation": "h", "y": 1.1, "x": 0, "bgcolor": "rgba(0,0,0,0)", "itemclick": "toggle",
                 "itemdoubleclick": "toggleothers", "font": {"size": 12}},
         hoverlabel={"bgcolor": "rgba(255,255,255,0.96)", "bordercolor": "rgba(0,0,0,0.08)", "font_color": TEXT},
     )
     lo, hi = x_range
     fig.update_xaxes(range=[lo, hi], minallowed=lo, maxallowed=hi, showgrid=False, linecolor=GRID,
-                     zeroline=False)
+                     zeroline=False, showspikes=True, spikemode="across", spikethickness=1, spikedash="solid",
+                     spikecolor="rgba(0,0,0,0.12)")
     y = {"gridcolor": GRID, "zeroline": False, "title": y_title}
     if y_range is not None and not log:
         pad = 0.06 * (y_range[1] - y_range[0])
@@ -448,7 +448,8 @@ html, body, [class*="css"], .stMarkdown, button, input {
   backdrop-filter: blur(20px) saturate(180%); border: 1px solid rgba(255,255,255,.7) !important;
   border-radius: 18px !important; box-shadow: 0 1px 2px rgba(0,0,0,.04), 0 8px 28px rgba(0,0,0,.06);}
 [class*="st-key-glass"] {padding: 1.1rem 1.2rem !important;}
-[data-testid="stPlotlyChart"] {padding: 14px 12px 16px 12px; box-shadow: 0 1px 2px rgba(0,0,0,.04), 0 14px 40px rgba(0,0,0,.08);}
+[data-testid="stPlotlyChart"] .drag {cursor: default !important;}
+[data-testid="stPlotlyChart"] {padding: 0; overflow: hidden !important; box-shadow: 0 1px 2px rgba(0,0,0,.04), 0 14px 40px rgba(0,0,0,.08);}
 [data-testid="stDataFrame"] {padding: 6px; overflow: hidden;}
 
 /* type: size-specific tracking, weight for hierarchy */
@@ -908,7 +909,7 @@ def growth_page(state, result, wealth, strategy, reference, label):
                     config=PLOT_CONFIG, use_container_width=True)
     note(f"Growth of $1 · lower panel: {label[strategy]} minus {label[reference]} · click a name to show or hide it",
          "Each line starts at $1 on the last close before the chosen period. "
-         "Drag to zoom, double-click to reset.")
+         "Point at the chart to see the values.")
 
 
 CRASHES = (  # (name, month-end before the fall, month-end at the low): the big US stock falls in the sample
@@ -932,13 +933,16 @@ def crash_returns(wealth, strategy):
 def crash_chart(crashes, strategy, label=LABEL):
     fig = go.Figure()
     fig.add_bar(y=crashes["crash"], x=crashes["spy"], name=label[MARKET], orientation="h", marker_color="#FF6B5E",
-                hovertemplate="%{y}: %{x:.1%}<extra>SPY</extra>")
-    fig.add_bar(y=crashes["crash"], x=crashes["strategy"], name=label[strategy], orientation="h",
-                marker_color=COLORS[strategy], hovertemplate="%{y}: %{x:.1%}<extra></extra>")
-    fig.update_layout(barmode="group", bargap=0.35, hovermode="closest")
+                hovertemplate="%{x:.1%}")
+    fig.add_bar(y=crashes["crash"], x=crashes["strategy"], name="Portfolio", orientation="h",
+                marker_color=COLORS[strategy], hovertemplate="%{x:.1%}")
+    fig.update_layout(barmode="group", bargap=0.35)
     styled(fig, (min(crashes["spy"].min(), crashes["strategy"].min()) * 1.12, 0), y_title="", height=360, percent=True)
     fig.update_xaxes(tickformat=".0%", showgrid=True, gridcolor=GRID)
     fig.update_yaxes(autorange="reversed", showgrid=False, tickformat=None, range=None, minallowed=None, maxallowed=None)
+    fig.update_layout(hovermode="y unified")  # one box per crash, with both values
+    fig.update_xaxes(showspikes=False)
+    fig.update_yaxes(showspikes=False)
     return fig
 
 
